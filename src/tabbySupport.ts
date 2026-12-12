@@ -11,8 +11,9 @@ import * as tabbySSH from 'tabby-ssh'
  * keyboard-interactive panel to itself. Tabby PR #11649 adds all four; it was
  * merged into Tabby master on 24 November 2026, after the 1.0.238 release.
  * A Tabby without them still loads the plugin, because nothing is looked up
- * until a connection starts, and the first connection then fails with "SSHSession is not a constructor". This
- * check runs first, so the plugin can say what is wrong and how to fix it.
+ * until a connection starts, and the first connection then fails with
+ * "SSHSession is not a constructor". This check runs first, so the plugin can
+ * say what is wrong and how to fix it.
  */
 
 /** The step-by-step guide that the notices point to. */
