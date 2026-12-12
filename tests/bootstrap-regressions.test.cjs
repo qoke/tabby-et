@@ -220,12 +220,18 @@ test('a linked jump SSH profile for a different host needs consent too', async (
 
 // ---- an SSH session with Tabby's own lifecycle ------------------------------
 //
-// tabby-ssh creates its client part-way through start(), and its destroy()
-// disconnects a client it assumes to exist. It resolves a profile's jump host
-// in the SSH tab, not in the session: the session only uses the channel it is
-// given. It learns the username during authentication.
+// tabby-ssh creates its client part-way through start(). It resolves a
+// profile's jump host in the SSH tab, not in the session: the session only
+// uses the channel it is given. It learns the username during authentication.
+//
+// How it is destroyed depends on the Tabby. Up to Tabby PR #11649, destroy()
+// disconnects a client it assumes to exist, and throws before there is one.
+// Tabby master, since PR #11873, destroys a session once: a second call does
+// nothing, and a first call before the client exists disconnects nothing.
 
-function createTabbyLikeSSH () {
+const LIFECYCLES = ['pr-11649', 'master']
+
+function createTabbyLikeSSH (lifecycle = 'master') {
     const world = { sessions: [], profiles: [], connect: async () => {}, prompted: null }
     class SSHSession {
         constructor (_injector, profile) {
@@ -271,6 +277,15 @@ function createTabbyLikeSSH () {
         }
 
         async destroy () {
+            if (lifecycle === 'master') {
+                if (this.destroyed) {
+                    return
+                }
+                this.destroyed = true
+                this.willDestroy$.next()
+                this.ssh?.disconnect()
+                return
+            }
             this.willDestroy$.next()
             this.ssh.disconnect()
         }
@@ -300,8 +315,9 @@ function createTabbyLikeSSH () {
     return world
 }
 
-test('an SSH connection that completes after a cancelled bootstrap is disconnected', async () => {
-    const world = createTabbyLikeSSH()
+for (const lifecycle of LIFECYCLES) {
+test(`an SSH connection that completes after a cancelled bootstrap is disconnected (${lifecycle})`, async () => {
+    const world = createTabbyLikeSSH(lifecycle)
     let connected = null
     world.connect = () => new Promise(resolve => { connected = resolve })
     const before = armedTimers()
@@ -319,9 +335,11 @@ test('an SSH connection that completes after a cancelled bootstrap is disconnect
     assert.equal(world.sessions[0].disconnects > 0, true, 'the late SSH connection was left open')
     assert.equal(armedTimers(), before, 'watching for the late connection left a timer behind')
 })
+}
 
-test('an SSH session that never settles is disconnected as soon as it connects', async () => {
-    const world = createTabbyLikeSSH()
+for (const lifecycle of LIFECYCLES) {
+test(`an SSH session that never settles is disconnected as soon as it connects (${lifecycle})`, async () => {
+    const world = createTabbyLikeSSH(lifecycle)
     // The transport comes up late, and authentication then waits on a prompt
     // that nobody is left to answer: start() never settles at all.
     let connected = null
@@ -343,6 +361,7 @@ test('an SSH session that never settles is disconnected as soon as it connects',
     assert.equal(world.sessions[0].disconnects > 0, true, 'the late SSH connection was left open')
     assert.equal(armedTimers(), before, 'watching for the late connection left a timer behind')
 })
+}
 
 test('other sessions are terminated for the user who logged in', async () => {
     const world = createTabbyLikeSSH()

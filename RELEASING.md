@@ -21,8 +21,9 @@ npm run check:bundle
 npm pack --dry-run
 ```
 
-Two more checks need a checkout of the Tabby that the plugin is written for,
-with its dependencies installed and built (`yarn run build`). The workflows
+Two more checks need a checkout of Tabby `master` (which has had the SSH API
+the plugin needs since Tabby PR #11649 was merged on 24 November 2026), with
+its dependencies installed and built (`yarn run build`). The workflows
 run both. The first checks the types, which the build does not. The second
 starts Tabby with the unpacked package, and asks it whether the plugin is
 there: a Tabby that cannot load a plugin starts without it.

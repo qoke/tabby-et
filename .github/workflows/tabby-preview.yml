@@ -1,12 +1,12 @@
-name: Patched Tabby preview
+name: Tabby master preview
 
 on:
   workflow_dispatch:
     inputs:
       tabby_ref:
-        description: Trusted branch (tabby-et-ssh-support) or full commit SHA in qoke/tabby to package
+        description: Branch (master) or full commit SHA in Eugeny/tabby to package
         required: true
-        default: tabby-et-ssh-support
+        default: master
         type: string
   push:
     branches: [main]
@@ -32,8 +32,8 @@ jobs:
         env:
           TABBY_REF: ${{ inputs.tabby_ref }}
         run: |
-          if ! printf '%s' "$TABBY_REF" | grep -Eq '^(tabby-et-ssh-support|[0-9a-f]{40})$'; then
-            echo "::error::tabby_ref must be tabby-et-ssh-support or a full 40-character commit SHA"
+          if ! printf '%s' "$TABBY_REF" | grep -Eq '^(master|[0-9a-f]{40})$'; then
+            echo "::error::tabby_ref must be master or a full 40-character commit SHA"
             exit 1
           fi
       - uses: actions/checkout@v4
@@ -53,35 +53,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  tabby-lint:
-    needs: plugin
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check out Tabby with SSH support
-        uses: actions/checkout@v4
-        with:
-          repository: qoke/tabby
-          ref: ${{ inputs.tabby_ref || 'tabby-et-ssh-support' }}
-          fetch-depth: 0
-      - name: Fetch upstream release tags
-        run: git fetch --force --tags https://github.com/Eugeny/tabby.git
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install Tabby dependencies
-        run: |
-          sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libsecret-1-dev
-          npm i -g yarn
-          cd app
-          yarn
-          cd ..
-          rm app/node_modules/.yarn-integrity
-          yarn
-      - name: Build Tabby typings
-        run: yarn run build:typings
-      - name: Run Tabby's PR lint gate
-        run: yarn run lint
-
   # That Tabby starts says nothing of the plugin: one that cannot be loaded is
   # left out, and Tabby starts without it. Here Tabby is built, started with
   # the package that was just made, and asked whether the plugin is there.
@@ -92,16 +63,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: tabby-et
-      - name: Check out Tabby with SSH support
+      # The whole history, because Tabby names its version after the last
+      # release, which it finds by its tag.
+      - name: Check out Tabby master
         uses: actions/checkout@v4
         with:
-          repository: qoke/tabby
-          ref: ${{ inputs.tabby_ref || 'tabby-et-ssh-support' }}
+          repository: Eugeny/tabby
+          ref: ${{ inputs.tabby_ref || 'master' }}
           path: tabby
           fetch-depth: 0
-      - name: Fetch upstream release tags
-        working-directory: tabby
-        run: git fetch --force --tags https://github.com/Eugeny/tabby.git
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -131,7 +101,7 @@ jobs:
         run: xvfb-run -a node tabby-et/scripts/smoke-tabby.mjs --tabby tabby --plugin plugins/tabby-eternal-terminal
 
   macos:
-    needs: [plugin, tabby-lint]
+    needs: plugin
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -146,14 +116,14 @@ jobs:
       RUST_TARGET_TRIPLE: ${{ matrix.rust_triple }}
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
-      - name: Check out Tabby with SSH support
+      # The whole history, because Tabby names its version after the last
+      # release, which it finds by its tag.
+      - name: Check out Tabby master
         uses: actions/checkout@v4
         with:
-          repository: qoke/tabby
-          ref: ${{ inputs.tabby_ref || 'tabby-et-ssh-support' }}
+          repository: Eugeny/tabby
+          ref: ${{ inputs.tabby_ref || 'master' }}
           fetch-depth: 0
-      - name: Fetch upstream release tags
-        run: git fetch --force --tags https://github.com/Eugeny/tabby.git
       - name: Record Tabby source commit
         run: git rev-parse HEAD > tabby-commit.txt
       - uses: actions/setup-node@v4

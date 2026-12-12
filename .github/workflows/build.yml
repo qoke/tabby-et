@@ -23,24 +23,23 @@ jobs:
       - run: npm pack --dry-run --ignore-scripts
 
   # The build compiles file by file and checks no types. This does, against
-  # the Tabby that the plugin is written for.
+  # Tabby master, which has had the SSH API that the plugin needs since Tabby
+  # PR #11649 was merged on 24 November 2026.
   typecheck:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           path: tabby-et
-      - name: Check out Tabby with SSH support
+      # The whole history, because Tabby names its version after the last
+      # release, which it finds by its tag.
+      - name: Check out Tabby master
         uses: actions/checkout@v4
         with:
-          repository: qoke/tabby
-          ref: tabby-et-ssh-support
+          repository: Eugeny/tabby
+          ref: master
           path: tabby
           fetch-depth: 0
-      # Tabby names its version after the last release, which it finds by its tag.
-      - name: Fetch upstream release tags
-        working-directory: tabby
-        run: git fetch --force --tags https://github.com/Eugeny/tabby.git
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

@@ -22,17 +22,17 @@ function job (workflow, name) {
     return end === -1 ? rest : rest.slice(0, end)
 }
 
-test('the types of the plugin are checked, against the Tabby that it is written for', () => {
+test('the types of the plugin are checked, against Tabby master', () => {
     const scripts = JSON.parse(read('package.json')).scripts
     assert.equal(scripts.typecheck, 'node scripts/typecheck.mjs')
     assert.ok(fs.existsSync(path.join(root, 'scripts/typecheck.mjs')))
 
     const typecheck = job('build.yml', 'typecheck')
-    assert.match(typecheck, /repository: qoke\/tabby/)
-    assert.match(typecheck, /ref: tabby-et-ssh-support/)
+    // Tabby PR #11649, which the plugin needs, was merged into master.
+    assert.match(typecheck, /repository: Eugeny\/tabby\n/)
+    assert.match(typecheck, /ref: master\n/)
     // Tabby cannot be installed without the tags of its releases.
     assert.match(typecheck, /fetch-depth: 0/)
-    assert.match(typecheck, /git fetch --force --tags/)
     assert.match(typecheck, /yarn run build:typings/)
     assert.match(typecheck, /run: npm run typecheck/)
     assert.match(typecheck, /TABBY_DIR: /)
@@ -43,8 +43,8 @@ test('Tabby is started with the plugin, and asked whether the plugin is there', 
     assert.ok(fs.existsSync(path.join(root, 'scripts/smoke-tabby.mjs')))
     const smoke = job('tabby-preview.yml', 'linux-smoke')
     assert.match(smoke, /needs: plugin/)
+    assert.match(smoke, /repository: Eugeny\/tabby\n/)
     assert.match(smoke, /fetch-depth: 0/)
-    assert.match(smoke, /git fetch --force --tags/)
     assert.match(smoke, /name: tabby-et-plugin/)
     assert.match(smoke, /yarn run build/)
     assert.match(smoke, /scripts\/smoke-tabby\.mjs --tabby tabby --plugin plugins\/tabby-eternal-terminal/)
@@ -52,7 +52,6 @@ test('Tabby is started with the plugin, and asked whether the plugin is there', 
     const plugin = job('tabby-preview.yml', 'plugin')
     assert.match(plugin, /Check the requested Tabby ref/)
     assert.match(plugin, /TABBY_REF/)
-    assert.match(job('tabby-preview.yml', 'tabby-lint'), /needs: plugin/)
 
     // And where it is only launched, it is launched with the plugin.
     const launched = job('tabby-preview.yml', 'macos-smoke')

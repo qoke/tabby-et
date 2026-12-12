@@ -32,6 +32,7 @@ interface SSHSessionInternals {
     jumpChannel?: unknown
     /** The client. It does not exist until start() has connected. */
     ssh?: {
+        disconnect?: () => unknown
         openTCPForwardChannel?: (target: {
             addressToConnectTo: string
             portToConnectTo: number
@@ -75,6 +76,12 @@ export class ETBootstrap {
     private rejectOnCancel!: (err: Error) => void
     /** Ends the capture that is in flight, if there is one, and its timeout with it. */
     private abortCapture: ((err: Error) => void)|null = null
+    /**
+     * Abandoned SSH sessions that run() destroyed before their client existed.
+     * Tabby master destroys a session once, so that destroy() was the one,
+     * and it had nothing to disconnect.
+     */
+    private destroyedBeforeClient = new WeakSet<SSHSession>()
     /** Rejects when cancel() is called; every wait in run() races against it. */
     private cancellation = new Promise<never>((_, reject) => {
         this.rejectOnCancel = reject
@@ -151,6 +158,9 @@ export class ETBootstrap {
             // ET does not need the SSH connections after the bootstrap. The
             // destination goes first, since it runs through the others.
             for (const session of sessions.reverse()) {
+                if (!internals(session).ssh) {
+                    this.destroyedBeforeClient.add(session)
+                }
                 await session.destroy().catch(() => { /* best effort */ })
             }
         }
@@ -223,6 +233,10 @@ export class ETBootstrap {
      * works, but start() may be waiting on a prompt and never settle at all. So
      * the session is watched for both: for its client to exist, and for
      * start() to settle, whichever comes first.
+     *
+     * Tabby master destroys a session once and ignores any later call. Where
+     * run() has already destroyed it, before its client existed, the client
+     * is disconnected here directly.
      */
     private abandon (session: SSHSession, starting: Promise<void>): void {
         let watching = true
@@ -231,7 +245,14 @@ export class ETBootstrap {
             if (watching) {
                 watching = false
                 clearInterval(timer)
-                void session.destroy().catch(() => { /* best effort */ })
+                const client = internals(session).ssh
+                if (client?.disconnect && this.destroyedBeforeClient.has(session)) {
+                    try {
+                        void Promise.resolve(client.disconnect()).catch(() => { /* best effort */ })
+                    } catch { /* best effort */ }
+                } else {
+                    void session.destroy().catch(() => { /* best effort */ })
+                }
             }
         }
         const timer: any = setInterval(() => {

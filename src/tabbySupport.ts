@@ -4,24 +4,22 @@ import * as tabbySSH from 'tabby-ssh'
  * Finds out whether the Tabby running the plugin has what the plugin needs
  * from it.
  *
- * The plugin starts etterminal over Tabby's own SSH connection. Released
- * Tabby keeps the pieces needed for that inside its SSH plugin: it does not
- * export `SSHSession` or `KeyboardInteractivePrompt`, has no way to run one
- * command without a shell, and keeps its keyboard-interactive panel to
- * itself. Tabby PR #11649 adds all four. A Tabby without them still loads the
- * plugin, because nothing is looked up until a connection starts, and the
- * first connection then fails with "SSHSession is not a constructor". This
+ * The plugin starts etterminal over Tabby's own SSH connection. Tabby up to
+ * and including 1.0.238 keeps the pieces needed for that inside its SSH
+ * plugin: it does not export `SSHSession` or `KeyboardInteractivePrompt`, has
+ * no way to run one command without a shell, and keeps its
+ * keyboard-interactive panel to itself. Tabby PR #11649 adds all four; it was
+ * merged into Tabby master on 24 November 2026, after the 1.0.238 release.
+ * A Tabby without them still loads the plugin, because nothing is looked up
+ * until a connection starts, and the first connection then fails with "SSHSession is not a constructor". This
  * check runs first, so the plugin can say what is wrong and how to fix it.
  */
 
 /** The step-by-step guide that the notices point to. */
 export const TABBY_SUPPORT_GUIDE_URL = 'https://github.com/qoke/tabby-et/blob/main/docs/tabby-support.md'
 
-/** The Tabby pull request that adds what the plugin needs. */
+/** The Tabby pull request that adds what the plugin needs, merged into master on 24 November 2026. */
 export const TABBY_SUPPORT_PR_URL = 'https://github.com/Eugeny/tabby/pull/11649'
-
-/** The Tabby branch that has the change on top of a Tabby release. */
-export const TABBY_SUPPORT_BRANCH_URL = 'https://github.com/qoke/tabby/tree/tabby-et-ssh-support'
 
 /** The selector of the keyboard-interactive panel that tabby-ssh has to export. */
 const KEYBOARD_INTERACTIVE_PANEL = 'keyboard-interactive-auth-panel'
@@ -93,9 +91,9 @@ export function unsupportedTabbyTerminalText (support: TabbySupport): string {
         'This Tabby cannot open Eternal Terminal connections yet.',
         '',
         'The Eternal Terminal plugin needs a small addition to Tabby\'s SSH plugin.',
-        'The addition is in a Tabby pull request that has not been released, so',
-        'Tabby from tabby.sh or an app store does not have it. Until it is released,',
-        'run a Tabby built from source with the change.',
+        'It was merged into Tabby\'s master branch on 24 November 2026, after',
+        'Tabby 1.0.238, so Tabby 1.0.238 and earlier do not have it. Update to a',
+        'Tabby release newer than 1.0.238, or run Tabby built from its master branch.',
         '',
         'What this Tabby is missing:',
         ...support.missing.map(x => `  - ${x}`),

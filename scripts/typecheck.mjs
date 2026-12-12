@@ -5,9 +5,10 @@
 // The build does not check types: it compiles each file by itself, and a file
 // by itself knows nothing of what Tabby exports, nor of what another file of
 // the plugin expects of it. What Tabby exports is not on npm either, as long as
-// the plugin needs a Tabby with API changes that have not been released. So
-// this needs a checkout of that Tabby, with its dependencies installed and its
-// typings built (`yarn run build:typings`).
+// the plugin needs the SSH API of Tabby PR #11649, which was merged into Tabby
+// master on 24 November 2026 and is in no release up to 1.0.238. So this needs
+// a checkout of Tabby master, with its dependencies installed and its typings
+// built (`yarn run build:typings`).
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'

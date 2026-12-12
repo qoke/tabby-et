@@ -1,6 +1,6 @@
 # Getting a Tabby that can run Eternal Terminal
 
-The Eternal Terminal plugin installs on any Tabby, but it can only open connections on a Tabby that has four small additions to Tabby's SSH plugin. Those additions are in [Tabby pull request #11649](https://github.com/Eugeny/tabby/pull/11649), which has not been merged or released yet. Tabby from [tabby.sh](https://tabby.sh/), GitHub releases, Homebrew, winget or a Linux package does not have them.
+The Eternal Terminal plugin installs on any Tabby, but it can only open connections on a Tabby that has four small additions to Tabby's SSH plugin. Those additions are [Tabby pull request #11649](https://github.com/Eugeny/tabby/pull/11649), which was merged into Tabby's `master` branch on 24 November 2026 as commit [`751163f`](https://github.com/Eugeny/tabby/commit/751163fe9ed0f209ce0bd29833725fcbe4826794). The latest Tabby release, 1.0.238, came out before that, on 6 October 2026, so Tabby 1.0.238 and earlier from [tabby.sh](https://tabby.sh/), GitHub releases, Homebrew, winget or a Linux package do not have them. The first Tabby release after 1.0.238 will.
 
 You are on a Tabby without them if you see any of these:
 
@@ -8,9 +8,9 @@ You are on a Tabby without them if you see any of these:
 - the same warning in a pop-up when Tabby starts
 - an Eternal Terminal tab that prints that message instead of connecting
 
-Until Tabby releases the change, the fix is to run a Tabby built from source with it. This guide takes you through that one step at a time, and shows you every line of the change so you can check it before you build anything. Plan on 30 minutes to an hour, most of it waiting for downloads and the build.
+If a Tabby release newer than 1.0.238 is out, you don't need any of this: update Tabby the normal way and the warning goes away by itself, because the plugin checks what Tabby has every time it starts.
 
-When a Tabby release includes the change, you won't need any of this. Update Tabby the normal way and the warning goes away by itself, because the plugin checks what Tabby has every time it starts.
+Until then, the fix is to run Tabby built from its official source, from the `master` branch. This guide takes you through that one step at a time, and shows you how to check that the change is in what you build. Plan on 30 minutes to an hour, most of it waiting for downloads and the build.
 
 ## Contents
 
@@ -23,14 +23,13 @@ When a Tabby release includes the change, you won't need any of this. Update Tab
 7. [Step 5: start the Tabby you built](#step-5-start-the-tabby-you-built)
 8. [Step 6: install the plugin and check it works](#step-6-install-the-plugin-and-check-it-works)
 9. [Updating, and going back to a released Tabby](#updating-and-going-back-to-a-released-tabby)
-10. [If you would rather not use the qoke/tabby fork](#if-you-would-rather-not-use-the-qoketabby-fork)
-11. [Troubleshooting](#troubleshooting)
+10. [Troubleshooting](#troubleshooting)
 
 ## What the change is, and why the plugin needs it
 
 An Eternal Terminal connection starts over SSH. The plugin logs in to the server with Tabby's own SSH code, runs `etterminal` once to get a session key, closes that command, and then talks to `etserver` (port 2022 by default) with the key. That way it uses the same SSH logins, keys, agent, known hosts and jump hosts as your Tabby SSH profiles, instead of shipping a second SSH client.
 
-Released Tabby keeps the pieces needed for this inside its SSH plugin, where other plugins can't reach them. The change makes four of them reachable:
+Tabby 1.0.238 and earlier keep the pieces needed for this inside their SSH plugin, where other plugins can't reach them. The change makes four of them reachable:
 
 | Addition | What the plugin uses it for |
 | --- | --- |
@@ -39,7 +38,7 @@ Released Tabby keeps the pieces needed for this inside its SSH plugin, where oth
 | Export the `<keyboard-interactive-auth-panel>` component | To show those prompts in the same panel Tabby's SSH tabs use. |
 | Add `SSHSession.openExecChannel(command)` | To run `etterminal` as one command with no shell and no terminal attached. |
 
-Here is the whole change, as it is on the [`tabby-et-ssh-support`](https://github.com/qoke/tabby/tree/tabby-et-ssh-support) branch of [qoke/tabby](https://github.com/qoke/tabby). It is one commit on top of a Tabby release: two files, 17 added lines and nothing removed.
+Here is the whole change, as it was merged into Tabby `master` in commit [`751163f`](https://github.com/Eugeny/tabby/commit/751163fe9ed0f209ce0bd29833725fcbe4826794): two files, 17 added lines and nothing removed.
 
 ```diff
 --- a/tabby-ssh/src/index.ts
@@ -83,12 +82,12 @@ Here is the whole change, as it is on the [`tabby-et-ssh-support`](https://githu
          channel.data$.subscribe({
 ```
 
-If you review code for a living, these are the points to check:
+It was reviewed and merged by Tabby's maintainers, so a Tabby built from the official `master` branch has it, and you don't need a fork. If you review code for a living, these are the points to check:
 
 - Three of the four additions are exports of code that already exists and already runs in every Tabby. They change what other plugins can import, not what Tabby does.
 - `openExecChannel()` uses the same calls (`openSessionChannel()` and `activateChannel()`) that Tabby already uses to open the channel for its own SSH shells. The only difference is that it asks the server to run one command (`requestExec`) instead of starting a shell, which is what `ssh user@host some-command` does. It refuses to run before the user has logged in.
 - Nothing changes for Tabby's own SSH tabs. No dependency is added or updated, and Tabby makes no new connections because of it. The only command it runs is the one a plugin passes to `openExecChannel()`, on a server the user has already logged in to. There is no telemetry.
-- Everything else in the branch is Tabby exactly as its authors released it. The next step shows how to prove that with Git instead of taking this page's word for it.
+- It is in Tabby's own repository, so you can see it there, and step 2 shows how to check with Git that the source you build has it.
 - Any plugin you install already runs with the same access to your computer as Tabby itself. The change does not give plugins any access they did not have: a plugin could always load its own SSH library. It lets the Eternal Terminal plugin use Tabby's instead.
 
 The plugin itself is open source under the MIT licence at [qoke/tabby-et](https://github.com/qoke/tabby-et). Its npm releases are published from GitHub Actions with [npm provenance](https://docs.npmjs.com/generating-provenance-statements), so npmjs.com shows the exact commit and workflow each release was built from.
@@ -116,42 +115,26 @@ Install these first. Each has a command after it that checks it worked.
 Pick a folder to keep the source in, such as your home folder, and run:
 
 ```sh
-git clone https://github.com/qoke/tabby.git
+git clone https://github.com/Eugeny/tabby.git
 cd tabby
-git checkout tabby-et-ssh-support
-git remote add upstream https://github.com/Eugeny/tabby.git
-git fetch --tags upstream
 ```
 
 What each line does:
 
-- `git clone` downloads the fork into a new folder called `tabby`.
+- `git clone` downloads Tabby's official repository into a new folder called `tabby`, on its `master` branch. It includes Tabby's release tags, which Tabby's build needs, because it names its version after the last one.
 - `cd tabby` moves into it. Every command after this one runs from inside this folder.
-- `git checkout tabby-et-ssh-support` switches to the branch with the change.
-- `git remote add upstream` and `git fetch --tags upstream` download Tabby's official repository alongside it. You need that for the check in step 2, and Tabby's build also needs the official release tags, because it names its version after the last one.
 
 ## Step 2: check the change yourself
 
-This step shows that the branch is official Tabby plus the change shown above, and nothing else. Run:
+This step shows that the source you are about to build has the change. Run:
 
 ```sh
-git log --oneline upstream/master..tabby-et-ssh-support
-git diff --stat upstream/master...tabby-et-ssh-support
+git merge-base --is-ancestor 751163fe9ed0f209ce0bd29833725fcbe4826794 HEAD && echo "This Tabby has the change"
 ```
 
-The first command lists the commits that are on the branch and not in official Tabby. Expect one line, whose message is "Expose SSH session bootstrap APIs for external plugins".
+Expect it to print `This Tabby has the change`. If it prints nothing, or an error, you are not on Tabby's `master` branch: run `git checkout master` and `git pull`, and try again.
 
-The second command lists the files those commits change. Note the three dots in this one. Expect:
-
-```text
- tabby-ssh/src/index.ts       |  4 ++++
- tabby-ssh/src/session/ssh.ts | 13 +++++++++++++
- 2 files changed, 17 insertions(+)
-```
-
-To read the change in full, run `git diff upstream/master...tabby-et-ssh-support` (press `q` to leave it). It should match the change shown earlier on this page. You can also see it on GitHub, in the [Files changed tab of pull request #11649](https://github.com/Eugeny/tabby/pull/11649/files).
-
-If you see more commits or more files than this, stop, and [open an issue](https://github.com/qoke/tabby-et/issues) with what the commands printed.
+To read the change in full, run `git show 751163fe9ed0f209ce0bd29833725fcbe4826794` (press `q` to leave it). It should match the change shown earlier on this page. You can also see it on GitHub, in the [Files changed tab of pull request #11649](https://github.com/Eugeny/tabby/pull/11649/files).
 
 ## Step 3: install Tabby's dependencies
 
@@ -185,7 +168,7 @@ Tabby opens, with a developer tools window beside it. That window is part of run
 
 Keep the terminal you ran `yarn start` from open while you use Tabby. Closing it closes Tabby. Each time you want this Tabby later, open a terminal, `cd` into the `tabby` folder, and run `yarn start` again.
 
-Running Tabby this way also turns off its automatic updates, so it won't replace itself with a release that lacks the change.
+Running Tabby this way also turns off its automatic updates, so it won't replace itself with Tabby 1.0.238 or an earlier release, which lack the change.
 
 Tabby can also be packaged into an installer, which is described in [Tabby's build instructions](https://github.com/Eugeny/tabby/blob/master/HACKING.md#building-an-installer). That needs more setup, such as code-signing settings on macOS and Windows, and you don't need it to use the plugin.
 
@@ -208,38 +191,15 @@ If you still see the warning, the Tabby running is not the one you built. Quit e
 
 ## Updating, and going back to a released Tabby
 
-To pick up changes to the branch, from the `tabby` folder run:
+To pick up Tabby's latest changes, from the `tabby` folder run:
 
 ```sh
-git fetch origin
-git fetch --tags upstream
-git reset --hard origin/tabby-et-ssh-support
+git pull
 ```
 
-`git reset --hard` makes your copy match the branch exactly. It is used instead of `git pull` because the branch is moved onto each new Tabby release, which `git pull` can't follow. It also throws away any edits you made inside the `tabby` folder, which you won't have if you only followed this guide.
+Then run `yarn` and `yarn run build` again, and start Tabby with `yarn start`.
 
-Then repeat [step 2](#step-2-check-the-change-yourself) to check what changed, run `yarn` and `yarn run build` again, and start Tabby with `yarn start`.
-
-To go back to a released Tabby, quit the one you built and start your installed Tabby as usual. Your profiles and settings stay where they were, because both use the same settings folder. The plugin stays installed and shows its warning again, which is expected. To remove it, uninstall it in **Settings → Plugins**. To remove the Tabby you built, delete the `tabby` folder.
-
-## If you would rather not use the qoke/tabby fork
-
-You don't have to trust the fork. You can start from Tabby's official repository and add the one commit yourself:
-
-```sh
-git clone https://github.com/Eugeny/tabby.git
-cd tabby
-git fetch https://github.com/qoke/tabby.git tabby-et-ssh-support
-git show --stat FETCH_HEAD
-git cherry-pick --no-commit FETCH_HEAD
-git diff --stat HEAD
-```
-
-`git show --stat FETCH_HEAD` shows the commit before you apply it. Expect one commit, "Expose SSH session bootstrap APIs for external plugins", changing the same two files and 17 lines as in step 2. `git cherry-pick --no-commit` applies that change to the latest official Tabby without making a commit, so Git does not ask for your name and email. `git diff --stat HEAD` then confirms that only those two files changed. Continue from [step 3](#step-3-install-tabbys-dependencies), skipping the check in step 2, which you have already done.
-
-If `git cherry-pick` reports a conflict, official Tabby has changed the same lines since the branch was made. Run `git cherry-pick --abort` to undo it, and either use the fork as described above or [open an issue](https://github.com/qoke/tabby-et/issues).
-
-Tabby's build needs Tabby's release tags, which this clone already has, because it came from Tabby's official repository.
+Once a Tabby release newer than 1.0.238 is out, install it the normal way and stop using the one you built. To go back to a released Tabby, quit the one you built and start your installed Tabby as usual. Your profiles and settings stay where they were, because both use the same settings folder. On Tabby 1.0.238 or earlier, the plugin stays installed and shows its warning again, which is expected. To remove it, uninstall it in **Settings → Plugins**. To remove the Tabby you built, delete the `tabby` folder.
 
 ## Troubleshooting
 
@@ -251,6 +211,6 @@ Tabby's build needs Tabby's release tags, which this clone already has, because 
 
 **`yarn start` does nothing, or shows your old Tabby.** Another Tabby is still running. Quit it, including its tray or menu bar icon, and run `yarn start` again.
 
-**The warning still shows in the Tabby you built.** Open **Settings → Eternal Terminal** and expand **What this Tabby is missing**. If it lists anything, run the commands from step 2 to check you are on the `tabby-et-ssh-support` branch, then rebuild with `yarn run build`.
+**The warning still shows in the Tabby you built.** Open **Settings → Eternal Terminal** and expand **What this Tabby is missing**. If it lists anything, run the command from [step 2](#step-2-check-the-change-yourself) to check that your source has the change, then rebuild with `yarn run build`.
 
 **Something else.** [Open an issue on the plugin](https://github.com/qoke/tabby-et/issues), not on Tabby. Include your operating system, what `node --version` prints, the list under **What this Tabby is missing** if there is one, and the last 30 or so lines of output from the command that failed.

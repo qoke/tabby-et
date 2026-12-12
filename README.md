@@ -30,20 +30,22 @@ Key design decisions:
 ## Compatibility
 
 This plugin needs a Tabby with the small SSH API changes in
-[Tabby PR #11649](https://github.com/Eugeny/tabby/pull/11649). The PR
-exports `SSHSession` and its keyboard-interactive prompt, makes the
-prompt component available to plugins, and adds
-`SSHSession.openExecChannel()`: 17 added lines in two files. Released
-Tabby does not have them yet.
+[Tabby PR #11649](https://github.com/Eugeny/tabby/pull/11649), which
+was merged into Tabby's `master` branch on 24 November 2026 (commit
+[`751163f`](https://github.com/Eugeny/tabby/commit/751163fe9ed0f209ce0bd29833725fcbe4826794)).
+The PR exports `SSHSession` and its keyboard-interactive prompt, makes
+the prompt component available to plugins, and adds
+`SSHSession.openExecChannel()`: 17 added lines in two files. Tabby
+1.0.238, the latest release, came out before the merge and does not
+have them; the first Tabby release after it will.
 
 The plugin checks for them each time Tabby starts. On a Tabby without
 them it still installs, but it says so when Tabby starts, in
 **Settings → Eternal Terminal**, and in any Eternal Terminal tab, and
-it does not try to connect.
+it does not try to connect. Until a Tabby release has the change,
 [Getting a Tabby that can run Eternal Terminal](docs/tabby-support.md)
-takes you through building one, step by step, and shows how to check
-the change yourself first. Once a Tabby release includes the change,
-update Tabby and the warning goes away.
+takes you through building Tabby from `master`, step by step. Once you
+update to a release that has it, the warning goes away.
 
 The ET server host must have `etserver` and `etterminal` installed. The plugin uses Tabby's SSH connection to start `etterminal`; it does not invoke a local ET binary.
 
@@ -55,12 +57,12 @@ The earlier `tabby-et` package is deprecated in its favour. Uninstall
 `tabby-et` before installing this one, because both provide the same
 connection type.
 
-You need a Tabby build with the SSH API changes described under
-[Compatibility](#compatibility), for example one built from the
-[`tabby-et-ssh-support`](https://github.com/qoke/tabby/tree/tabby-et-ssh-support)
-branch of `qoke/tabby`. [The setup guide](docs/tabby-support.md) shows
-how. A released Tabby installs the plugin, but the plugin cannot open
-connections there and says so.
+You need a Tabby with the SSH API changes described under
+[Compatibility](#compatibility): a Tabby release newer than 1.0.238, or
+Tabby built from its `master` branch, which
+[the setup guide](docs/tabby-support.md) shows how to do. Tabby 1.0.238
+and earlier install the plugin, but the plugin cannot open connections
+there and says so.
 
 ### From inside Tabby
 
@@ -90,14 +92,14 @@ is either inside its bundle or provided by Tabby.
 
 ## Build and try it locally
 
-Use a Tabby checkout built from the support branch/PR above, then:
+Use a Tabby built from its `master` branch (see [the setup guide](docs/tabby-support.md)), then:
 
 ```sh
 git clone https://github.com/qoke/tabby-et.git
 cd tabby-et
 npm ci
 npm run build
-TABBY_PLUGINS="$PWD" /path/to/patched/tabby --debug
+TABBY_PLUGINS="$PWD" /path/to/tabby --debug
 ```
 
 This repository is licensed under MIT; see [LICENSE](LICENSE). Please report ET plugin issues here rather than in Tabby core.
