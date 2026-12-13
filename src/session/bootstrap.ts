@@ -15,7 +15,7 @@ const IDPASSKEY_RE = /IDPASSKEY:([A-Za-z0-9]{16})\/([A-Za-z0-9]{32})/
 /** One character short of a whole marker: what may be the start of one. */
 const MARKER_WINDOW = 'IDPASSKEY:'.length + 16 + 1 + 32 - 1
 const BOOTSTRAP_TIMEOUT = 30000
-/** How often an abandoned SSH session is looked at, and for how long at most. */
+/** How often an abandoned SSH session is looked at for its client, and for how long at most. */
 const ABANDON_POLL_INTERVAL = 100
 const ABANDON_POLL_LIMIT = 120000
 
@@ -30,8 +30,18 @@ interface SSHSessionInternals {
     authUsername?: string|null
     /** A channel through a jump host for start() to connect over. */
     jumpChannel?: unknown
-    /** The client. It does not exist until start() has connected. */
+    /**
+     * The client. It does not exist until start() has connected, and it has not
+     * connected before the host key of the server is accepted. Logging in puts
+     * another client in its place, over the same connection.
+     */
     ssh?: {
+        /**
+         * Set by russh once a client has been told to disconnect, whoever told
+         * it, and on one that logging in has used up. start() replaces the
+         * latter before anything else gets to look.
+         */
+        destructed?: boolean
         disconnect?: () => unknown
         openTCPForwardChannel?: (target: {
             addressToConnectTo: string
@@ -44,6 +54,12 @@ interface SSHSessionInternals {
 
 function internals (session: SSHSession): SSHSessionInternals {
     return session as unknown as SSHSessionInternals
+}
+
+/** An SSH session that run() has to disconnect, and its start(), which may still be going. */
+interface OpenedSession {
+    session: SSHSession
+    starting: Promise<void>
 }
 
 /** The options of an SSH profile that decide how it is reached. */
@@ -76,12 +92,6 @@ export class ETBootstrap {
     private rejectOnCancel!: (err: Error) => void
     /** Ends the capture that is in flight, if there is one, and its timeout with it. */
     private abortCapture: ((err: Error) => void)|null = null
-    /**
-     * Abandoned SSH sessions that run() destroyed before their client existed.
-     * Tabby master destroys a session once, so that destroy() was the one,
-     * and it had nothing to disconnect.
-     */
-    private destroyedBeforeClient = new WeakSet<SSHSession>()
     /** Rejects when cancel() is called; every wait in run() races against it. */
     private cancellation = new Promise<never>((_, reject) => {
         this.rejectOnCancel = reject
@@ -132,9 +142,9 @@ export class ETBootstrap {
     async run (options?: { credentials?: ETCredentials, jumpTo?: { host: string, port: number } }): Promise<ETCredentials> {
         const sshProfile = await this.orCancelled(this.resolveSSHProfile(options?.jumpTo ? 'jump' : 'destination'))
         /** Every SSH session opened on the way, the furthest jump host first. */
-        const sessions: SSHSession[] = []
+        const opened: OpenedSession[] = []
         try {
-            const session = await this.connect(sshProfile, sessions, sshProfile.id ? [sshProfile.id] : [])
+            const session = await this.connect(sshProfile, opened, sshProfile.id ? [sshProfile.id] : [])
 
             // Built only now, because only now is it known who logged in. A
             // profile with no user asks for one, and one that names an
@@ -157,11 +167,8 @@ export class ETBootstrap {
         } finally {
             // ET does not need the SSH connections after the bootstrap. The
             // destination goes first, since it runs through the others.
-            for (const session of sessions.reverse()) {
-                if (!internals(session).ssh) {
-                    this.destroyedBeforeClient.add(session)
-                }
-                await session.destroy().catch(() => { /* best effort */ })
+            for (const { session, starting } of opened.reverse()) {
+                await this.close(session, starting)
             }
         }
     }
@@ -174,7 +181,7 @@ export class ETBootstrap {
      * done here, a linked profile that works in an SSH tab would be dialled
      * directly, and fail wherever the jump host is the only way in.
      */
-    private async connect (profile: SSHProfile, sessions: SSHSession[], visited: string[]): Promise<SSHSession> {
+    private async connect (profile: SSHProfile, opened: OpenedSession[], visited: string[]): Promise<SSHSession> {
         let jumpChannel: unknown = null
         const jumpHost = route(profile).jumpHost
         if (jumpHost) {
@@ -187,7 +194,7 @@ export class ETBootstrap {
                 throw new Error(`The SSH jump host "${jumpHost}" of "${profile.name}" no longer exists`)
             }
             const jump = await this.connect(
-                this.profiles.getConfigProxyForProfile<SSHProfile>(found), sessions, [...visited, jumpHost],
+                this.profiles.getConfigProxyForProfile<SSHProfile>(found), opened, [...visited, jumpHost],
             )
             const client = internals(jump).ssh
             if (!client?.openTCPForwardChannel) {
@@ -210,56 +217,69 @@ export class ETBootstrap {
         if (jumpChannel) {
             internals(session).jumpChannel = jumpChannel
         }
-        sessions.push(session)
         this.sshSessionCreated.next(session)
         const starting = session.start()
-        try {
-            await this.orCancelled(starting)
-        } catch (err) {
-            if (this.cancelled) {
-                this.abandon(session, starting)
-            }
-            throw err
-        }
+        opened.push({ session, starting })
+        await this.orCancelled(starting)
         return session
     }
 
     /**
-     * See to it that an SSH session we have stopped waiting for is disconnected.
+     * Disconnect an SSH session, whatever its start() is doing, and only once.
      *
-     * SSHSession cannot be cancelled. Its destroy() disconnects a client that
-     * start() only creates part-way through: before that it throws, and the
-     * connection that start() then goes on to open is nobody's. After that it
-     * works, but start() may be waiting on a prompt and never settle at all. So
-     * the session is watched for both: for its client to exist, and for
-     * start() to settle, whichever comes first.
+     * What SSHSession.destroy() does depends on the Tabby. Before Tabby PR
+     * #11873 it throws where there is no client yet, and disconnects again
+     * every time it is called, with nobody to catch the error that this gives.
+     * Since then the first call is the only one that counts, and if there was
+     * no client at the time, nothing disconnects the one that start() goes on
+     * to create. So destroy() is called once here, and a client that comes
+     * after it is seen to without it.
+     */
+    private async close (session: SSHSession, starting: Promise<void>): Promise<void> {
+        const client = internals(session).ssh
+        if (client?.destructed) {
+            // It has been told: by start(), when the server refused the login,
+            // or by tabby-ssh, which can answer a dropped connection that way.
+            return
+        }
+        if (!client) {
+            this.abandon(session, starting)
+        }
+        await session.destroy().catch(() => { /* best effort */ })
+    }
+
+    /**
+     * See to it that an SSH session which has no client yet is disconnected
+     * once it has one.
      *
-     * Tabby master destroys a session once and ignores any later call. Where
-     * run() has already destroyed it, before its client existed, the client
-     * is disconnected here directly.
+     * SSHSession cannot be cancelled. A start() that nobody waits for goes on
+     * to connect all the same, and may then wait on a prompt and never settle
+     * at all. So the session is watched for both: for its client to exist, and
+     * for start() to settle, whichever comes first. The client has to be looked
+     * for, which is given up after a while. That start() has settled is heard
+     * however long it takes, and costs nothing to wait for.
+     *
+     * A start() that looks out for destroy() itself, as a later Tabby's may,
+     * has disconnected its client before either of them shows here.
      */
     private abandon (session: SSHSession, starting: Promise<void>): void {
-        let watching = true
+        let disconnected = false
         const began = Date.now()
         const disconnect = () => {
-            if (watching) {
-                watching = false
-                clearInterval(timer)
-                const client = internals(session).ssh
-                if (client?.disconnect && this.destroyedBeforeClient.has(session)) {
-                    try {
-                        void Promise.resolve(client.disconnect()).catch(() => { /* best effort */ })
-                    } catch { /* best effort */ }
-                } else {
-                    void session.destroy().catch(() => { /* best effort */ })
-                }
+            clearInterval(timer)
+            const client = internals(session).ssh
+            if (disconnected || !client?.disconnect || client.destructed) {
+                return
             }
+            disconnected = true
+            try {
+                void Promise.resolve(client.disconnect()).catch(() => { /* best effort */ })
+            } catch { /* best effort */ }
         }
         const timer: any = setInterval(() => {
             if (internals(session).ssh) {
                 disconnect()
             } else if (Date.now() - began > ABANDON_POLL_LIMIT) {
-                watching = false
                 clearInterval(timer)
             }
         }, ABANDON_POLL_INTERVAL)

@@ -5,13 +5,14 @@ const assert = require('node:assert/strict')
 
 const shellQuote = require('shell-quote')
 
-const { createLoader, createLogger, Subject } = require('./support/load.cjs')
+const { createLoader, createLogger, waitFor, Subject } = require('./support/load.cjs')
+const { createSSHSession, testEachLifecycle } = require('./support/tabbySSH.cjs')
 
 const ssh = { sessions: [], start: async () => {}, openExecChannel: null, linked: [] }
 class SSHSession {
     constructor (_injector, profile) {
         this.profile = profile
-        this.destroyed = false
+        this.willDestroy$ = new Subject()
         ssh.sessions.push(this)
     }
 
@@ -29,9 +30,7 @@ class SSHSession {
         }
     }
 
-    async destroy () {
-        this.destroyed = true
-    }
+    async destroy () {}
 }
 
 const load = createLoader({
@@ -100,47 +99,6 @@ test('a cleared verbosity field is sent as a number etterminal can parse', () =>
 test('a blank server fifo adds no --serverfifo argument', () => {
     assert.equal(commandFor({ serverFifo: '   ' }), 'etterminal --verbose=0')
     assert.equal(commandFor({ serverFifo: ' /run/et.fifo ' }), 'etterminal --verbose=0 --serverfifo=/run/et.fifo')
-})
-
-test('cancelling a bootstrap settles run() and disconnects its SSH session', async () => {
-    ssh.sessions = []
-    ssh.start = () => new Promise(() => {}) // parked on a prompt, forever
-    const bootstrap = createBootstrap()
-    const running = bootstrap.run()
-    running.catch(() => {})
-    await new Promise(resolve => setImmediate(resolve))
-    assert.equal(ssh.sessions.length, 1)
-
-    bootstrap.cancel()
-
-    await assert.rejects(running, /cancelled/)
-    assert.equal(ssh.sessions[0].destroyed, true)
-    // A cancelled bootstrap stays cancelled: the jump-host leg must not start.
-    await assert.rejects(bootstrap.run(), /cancelled/)
-    assert.equal(ssh.sessions.length, 1)
-})
-
-const armedTimers = () => process.getActiveResourcesInfo().filter(x => x === 'Timeout').length
-const settle = ms => new Promise(resolve => setTimeout(resolve, ms))
-
-test('cancelling a bootstrap leaves no timer behind', async () => {
-    for (const channel of ['never opens', 'opens and stays silent']) {
-        ssh.sessions = []
-        ssh.start = async () => {}
-        ssh.openExecChannel = channel === 'never opens' ? () => new Promise(() => {}) : null
-        const before = armedTimers()
-        const bootstrap = createBootstrap()
-        const running = bootstrap.run()
-        running.catch(() => {})
-        await settle(20)
-        assert.equal(armedTimers(), before + 1, 'the capture timeout was never armed')
-
-        bootstrap.cancel()
-
-        await assert.rejects(running, /cancelled/)
-        assert.equal(armedTimers(), before, `a timer outlived a bootstrap whose channel ${channel}`)
-    }
-    ssh.openExecChannel = null
 })
 
 test('the bootstrap is given the host that the probe reached', async () => {
@@ -223,71 +181,38 @@ test('a linked jump SSH profile for a different host needs consent too', async (
 // tabby-ssh creates its client part-way through start(). It resolves a
 // profile's jump host in the SSH tab, not in the session: the session only
 // uses the channel it is given. It learns the username during authentication.
-//
-// How it is destroyed depends on the Tabby. Up to Tabby PR #11649, destroy()
-// disconnects a client it assumes to exist, and throws before there is one.
-// Tabby master, since PR #11873, destroys a session once: a second call does
-// nothing, and a first call before the client exists disconnects nothing.
+// See tabbySSH.cjs for that, and for how it is destroyed, which depends on the
+// Tabby.
 
-const LIFECYCLES = ['pr-11649', 'master']
+const silentChannel = () => ({
+    data$: new Subject(), extendedData$: new Subject(), closed$: new Subject(), eof$: new Subject(),
+    write: async () => {}, eof: async () => {},
+})
 
+/** `connect`, `prompt` and `authenticate` of the world hold its SSH sessions up. */
 function createTabbyLikeSSH (lifecycle = 'master') {
-    const world = { sessions: [], profiles: [], connect: async () => {}, prompted: null }
-    class SSHSession {
-        constructor (_injector, profile) {
-            this.profile = profile
-            this.jumpChannel = null
-            this.authUsername = null
-            this.disconnects = 0
+    const world = { sessions: [], profiles: [], prompted: null, openExecChannel: null }
+    class SSHSession extends createSSHSession(lifecycle, world) {
+        constructor (injector, profile) {
+            super(injector, profile)
             this.commands = []
             this.inputs = []
             this.eofCount = 0
-            this.serviceMessage$ = new Subject()
-            this.keyboardInteractivePrompt$ = new Subject()
-            this.willDestroy$ = new Subject()
             world.sessions.push(this)
-        }
-
-        async start () {
-            // tabby-ssh sets up whatever forwards its profile has, once it is in.
-            this.forwardsAtStart = [...this.profile.options.forwardedPorts ?? []]
-            this.via = this.jumpChannel
-            this.jumpChannel = null
-            await world.connect(this)
-            this.ssh = {
-                disconnect: () => { this.disconnects++ },
-                openTCPForwardChannel: async target => {
-                    this.forwardedTo = target
-                    return { from: this.profile.options.host, to: target }
-                },
-            }
-            const user = this.profile.options.user || world.prompted
-            this.authUsername = user?.startsWith('$') ? process.env[user.slice(1)] ?? user : user
         }
 
         async openExecChannel (command) {
             this.commands.push(command)
-            const data$ = new Subject()
-            setImmediate(() => data$.next(Buffer.from('IDPASSKEY:RegressionTestId/RegressionTestPasskey00000000000\n')))
+            if (world.openExecChannel) {
+                return world.openExecChannel()
+            }
+            const channel = silentChannel()
+            setImmediate(() => channel.data$.next(Buffer.from('IDPASSKEY:RegressionTestId/RegressionTestPasskey00000000000\n')))
             return {
-                data$, extendedData$: new Subject(), closed$: new Subject(), eof$: new Subject(),
+                ...channel,
                 write: async data => { this.inputs.push(Buffer.from(data).toString()) },
                 eof: async () => { this.eofCount++ },
             }
-        }
-
-        async destroy () {
-            if (lifecycle === 'master') {
-                if (this.destroyed) {
-                    return
-                }
-                this.destroyed = true
-                this.willDestroy$.next()
-                this.ssh?.disconnect()
-                return
-            }
-            this.willDestroy$.next()
-            this.ssh.disconnect()
         }
     }
 
@@ -315,53 +240,252 @@ function createTabbyLikeSSH (lifecycle = 'master') {
     return world
 }
 
-for (const lifecycle of LIFECYCLES) {
-test(`an SSH connection that completes after a cancelled bootstrap is disconnected (${lifecycle})`, async () => {
+const settle = ms => new Promise(resolve => setTimeout(resolve, ms))
+const armedTimers = () => process.getActiveResourcesInfo().filter(x => x === 'Timeout').length
+
+/** The intervals that are armed from here on, for as long as they are. */
+function watchIntervals (t) {
+    const armed = new Set()
+    const { setInterval, clearInterval } = globalThis
+    t.mock.method(globalThis, 'setInterval', (...args) => {
+        const timer = setInterval(...args)
+        armed.add(timer)
+        return timer
+    })
+    t.mock.method(globalThis, 'clearInterval', timer => {
+        armed.delete(timer)
+        clearInterval(timer)
+    })
+    return armed
+}
+
+/** Start a bootstrap, and let it get to where the world holds it up. */
+async function startBootstrap (world, options) {
+    const bootstrap = world.create(options)
+    const running = { outcome: null, cancel: () => bootstrap.cancel(), again: () => bootstrap.run() }
+    bootstrap.run().then(() => { running.outcome = 'completed' }, err => { running.outcome = err.message })
+    running.settled = async () => {
+        await waitFor(() => running.outcome, 'run() to settle')
+        return running.outcome
+    }
+    await settle(20)
+    assert.equal(running.outcome, null, 'the scenario needs a bootstrap that is still going')
+    return running
+}
+
+/** How to reach et.internal through a jump host. */
+const throughBastion = { host: 'et.internal', sshProfile: 'ssh:office', reuseSshProfileCredentials: true }
+const bastionProfiles = [
+    { id: 'ssh:office', type: 'ssh', name: 'office', options: { host: 'office', user: 'me', jumpHost: 'ssh:bastion' } },
+    { id: 'ssh:bastion', type: 'ssh', name: 'bastion', options: { host: 'bastion', user: 'gate', port: 22 } },
+]
+
+testEachLifecycle('cancelling a bootstrap settles run() and disconnects its SSH session', async lifecycle => {
     const world = createTabbyLikeSSH(lifecycle)
+    world.prompt = () => new Promise(() => {}) // parked on a prompt, forever
+    const running = await startBootstrap(world)
+    const [session] = world.sessions
+    assert.equal(session.connected, true, 'the scenario needs an SSH connection')
+
+    running.cancel()
+
+    assert.match(await running.settled(), /cancelled/)
+    await settle(200) // long enough for a second attempt to show
+    assert.equal(session.connected, false, 'the SSH connection was left open')
+    assert.equal(session.disconnects, 1)
+    // A cancelled bootstrap stays cancelled: the jump-host leg must not start.
+    await assert.rejects(running.again(), /cancelled/)
+    assert.equal(world.sessions.length, 1)
+})
+
+testEachLifecycle('cancelling a bootstrap leaves no timer behind', async lifecycle => {
+    for (const channel of ['never opens', 'opens and stays silent']) {
+        const world = createTabbyLikeSSH(lifecycle)
+        world.openExecChannel = channel === 'never opens' ? () => new Promise(() => {}) : silentChannel
+        const before = armedTimers()
+        const bootstrap = world.create()
+        const running = bootstrap.run()
+        running.catch(() => {})
+        await settle(20)
+        assert.equal(armedTimers(), before + 1, 'the capture timeout was never armed')
+
+        bootstrap.cancel()
+
+        await assert.rejects(running, /cancelled/)
+        assert.equal(armedTimers(), before, `a timer outlived a bootstrap whose channel ${channel}`)
+        assert.equal(world.sessions[0].disconnects, 1)
+    }
+})
+
+testEachLifecycle('an SSH connection that completes after a cancelled bootstrap is disconnected', async (lifecycle, t) => {
+    const world = createTabbyLikeSSH(lifecycle)
+    const intervals = watchIntervals(t)
     let connected = null
     world.connect = () => new Promise(resolve => { connected = resolve })
-    const before = armedTimers()
-    const bootstrap = world.create()
-    const running = bootstrap.run()
-    running.catch(() => {})
-    await settle(20)
+    const running = await startBootstrap(world)
 
-    bootstrap.cancel()
-    await assert.rejects(running, /cancelled/)
-    assert.equal(world.sessions[0].ssh, undefined, 'the scenario needs a client that does not exist yet')
+    running.cancel()
+    assert.match(await running.settled(), /cancelled/)
+    const [session] = world.sessions
+    assert.equal(session.ssh, undefined, 'the scenario needs a client that does not exist yet')
+    assert.deepEqual([...intervals].map(x => x.hasRef()), [false], 'a process that is done is kept waiting for the late connection')
 
     connected() // the transport comes up after all
     await settle(300)
-    assert.equal(world.sessions[0].disconnects > 0, true, 'the late SSH connection was left open')
-    assert.equal(armedTimers(), before, 'watching for the late connection left a timer behind')
+    assert.equal(session.connected, false, 'the late SSH connection was left open')
+    assert.equal(session.disconnects, 1)
+    assert.equal(intervals.size, 0, 'watching for the late connection left a timer behind')
 })
-}
 
-for (const lifecycle of LIFECYCLES) {
-test(`an SSH session that never settles is disconnected as soon as it connects (${lifecycle})`, async () => {
+testEachLifecycle('an SSH session that never settles is disconnected as soon as it connects', async (lifecycle, t) => {
     const world = createTabbyLikeSSH(lifecycle)
+    const intervals = watchIntervals(t)
     // The transport comes up late, and authentication then waits on a prompt
     // that nobody is left to answer: start() never settles at all.
     let connected = null
-    world.connect = session => new Promise(() => {
-        connected = () => {
-            session.ssh = { disconnect: () => { session.disconnects++ } }
-        }
-    })
-    const before = armedTimers()
-    const bootstrap = world.create()
-    const running = bootstrap.run()
-    running.catch(() => {})
-    await settle(20)
-    bootstrap.cancel()
-    await assert.rejects(running, /cancelled/)
+    let answer = null
+    world.connect = () => new Promise(resolve => { connected = resolve })
+    world.prompt = () => new Promise(resolve => { answer = resolve })
+    const running = await startBootstrap(world)
+    running.cancel()
+    assert.match(await running.settled(), /cancelled/)
 
     connected()
     await settle(400)
-    assert.equal(world.sessions[0].disconnects > 0, true, 'the late SSH connection was left open')
-    assert.equal(armedTimers(), before, 'watching for the late connection left a timer behind')
+    const [session] = world.sessions
+    assert.equal(session.connected, false, 'the late SSH connection was left open')
+    assert.equal(session.disconnects, 1)
+    assert.equal(intervals.size, 0, 'watching for the late connection left a timer behind')
+
+    // tabby-ssh's password dialog is still there to be answered.
+    answer?.()
+    await settle(20)
+    assert.equal(session.disconnects, 1, 'an SSH connection that was gone was disconnected again')
 })
-}
+
+testEachLifecycle('an SSH connection that takes longer than anyone looks for it is disconnected all the same', async (lifecycle, t) => {
+    const world = createTabbyLikeSSH(lifecycle)
+    const intervals = watchIntervals(t)
+    const { now } = Date
+    let passed = 0
+    t.mock.method(Date, 'now', () => now() + passed)
+    let connected = null
+    world.connect = () => new Promise(resolve => { connected = resolve })
+    const running = await startBootstrap(world)
+    running.cancel()
+    assert.match(await running.settled(), /cancelled/)
+    assert.equal(intervals.size, 1, 'the late connection is not looked for at all')
+
+    // An unknown host key can wait on the user for as long as it likes.
+    passed = 10 * 60 * 1000
+    await settle(300)
+    assert.equal(intervals.size, 0, 'a connection that does not come is looked for without end')
+
+    connected()
+    await settle(20)
+    const [session] = world.sessions
+    assert.equal(session.connected, false, 'the SSH connection came too late to be disconnected')
+    assert.equal(session.disconnects, 1)
+})
+
+testEachLifecycle('a login that completes while its SSH connection is being disconnected is not disconnected again', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
+    let connected = null
+    let accept = null
+    world.connect = () => new Promise(resolve => { connected = resolve })
+    world.authenticate = () => new Promise(resolve => { accept = resolve })
+    const running = await startBootstrap(world)
+    running.cancel()
+    assert.match(await running.settled(), /cancelled/)
+
+    connected()
+    await settle(300)
+    // By now it has been told to disconnect, and the server answers the login
+    // first, so that start() ends up with a client that nobody has told.
+    accept?.()
+    await settle(20)
+    const [session] = world.sessions
+    assert.equal(session.connected, false, 'the late SSH connection was left open')
+    assert.equal(session.disconnects, 1)
+})
+
+testEachLifecycle('what goes wrong with disconnecting a late SSH connection goes no further', async lifecycle => {
+    for (const disconnect of [() => { throw new Error('SendError') }, async () => { throw new Error('SendError') }]) {
+        const world = createTabbyLikeSSH(lifecycle)
+        let connected = null
+        let tried = 0
+        world.connect = () => new Promise(resolve => { connected = resolve })
+        world.prompt = session => new Promise(() => {
+            session.ssh.disconnect = () => {
+                tried++
+                return disconnect()
+            }
+        })
+        const running = await startBootstrap(world)
+        running.cancel()
+        assert.match(await running.settled(), /cancelled/)
+
+        connected()
+        await settle(300)
+        // Where start() has seen to it, there is nothing left to try. An error
+        // that is let through fails the test by itself.
+        assert.equal(tried, lifecycle === 'master-fixed' ? 0 : 1)
+    }
+})
+
+testEachLifecycle('an SSH session whose login was refused is not disconnected again', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
+    world.authenticate = async () => false
+    await assert.rejects(world.create().run(), /Authentication rejected/)
+    await settle(20)
+    assert.equal(world.sessions[0].connected, false)
+    assert.equal(world.sessions[0].disconnects, 1)
+})
+
+testEachLifecycle('cancelling while the destination is still connecting disconnects every hop', async (lifecycle, t) => {
+    const world = createTabbyLikeSSH(lifecycle)
+    const intervals = watchIntervals(t)
+    world.profiles = bastionProfiles
+    let connected = null
+    world.connect = async session => {
+        if (session.via) {
+            await new Promise(resolve => { connected = resolve })
+        }
+    }
+    const running = await startBootstrap(world, throughBastion)
+    const [bastion, destination] = world.sessions
+    assert.equal(bastion.connected, true, 'the scenario needs a jump host that is connected')
+    assert.equal(destination.ssh, undefined, 'the scenario needs a destination that is not')
+
+    running.cancel()
+    assert.match(await running.settled(), /cancelled/)
+    await settle(20)
+    assert.equal(bastion.connected, false, 'the jump host was left connected')
+
+    connected()
+    await settle(300)
+    assert.equal(destination.connected, false, 'the late connection to the destination was left open')
+    assert.deepEqual([bastion.disconnects, destination.disconnects], [1, 1])
+    assert.equal(intervals.size, 0)
+})
+
+testEachLifecycle('cancelling while the jump host is still connecting goes no further than the jump host', async (lifecycle, t) => {
+    const world = createTabbyLikeSSH(lifecycle)
+    const intervals = watchIntervals(t)
+    world.profiles = bastionProfiles
+    let connected = null
+    world.connect = () => new Promise(resolve => { connected = resolve })
+    const running = await startBootstrap(world, throughBastion)
+
+    running.cancel()
+    assert.match(await running.settled(), /cancelled/)
+    connected()
+    await settle(300)
+    assert.deepEqual(world.sessions.map(x => x.profile.options.host), ['bastion'])
+    assert.equal(world.sessions[0].connected, false, 'the late connection to the jump host was left open')
+    assert.equal(world.sessions[0].disconnects, 1)
+    assert.equal(intervals.size, 0)
+})
 
 test('other sessions are terminated for the user who logged in', async () => {
     const world = createTabbyLikeSSH()
@@ -383,8 +507,8 @@ test('other sessions are terminated for the user who logged in', async () => {
     assert.doesNotMatch(world.sessions[3].commands[0], /pkill/)
 })
 
-test('a linked SSH profile is reached through its jump host', async () => {
-    const world = createTabbyLikeSSH()
+testEachLifecycle('a linked SSH profile is reached through its jump host', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
     world.profiles = [
         { id: 'ssh:office', type: 'ssh', name: 'office', options: { host: 'office', user: 'me', port: 2200, jumpHost: 'ssh:bastion' } },
         { id: 'ssh:bastion', type: 'ssh', name: 'bastion', options: { host: 'bastion.example.com', user: 'gate', port: 22 } },
@@ -396,21 +520,23 @@ test('a linked SSH profile is reached through its jump host', async () => {
     assert.equal(world.sessions.length, 2)
     assert.equal(bastion.profile.options.host, 'bastion.example.com')
     assert.equal(bastion.via, null)
+    const { forwardedTo } = bastion.connection
     assert.deepEqual(
-        { host: bastion.forwardedTo.addressToConnectTo, port: bastion.forwardedTo.portToConnectTo },
+        { host: forwardedTo.addressToConnectTo, port: forwardedTo.portToConnectTo },
         { host: 'et.internal', port: 2200 },
     )
     assert.equal(destination.profile.options.host, 'et.internal')
-    assert.deepEqual(destination.via, { from: 'bastion.example.com', to: bastion.forwardedTo }, 'the destination was dialled directly')
+    assert.deepEqual(destination.via, { from: 'bastion.example.com', to: forwardedTo }, 'the destination was dialled directly')
     assert.equal(destination.commands.length, 1)
     assert.equal(bastion.commands.length, 0)
     // Neither connection is needed once the session key is known.
-    assert.equal(destination.disconnects > 0, true)
-    assert.equal(bastion.disconnects > 0, true, 'the jump host connection was left open')
+    await settle(20)
+    assert.deepEqual([bastion.connected, destination.connected], [false, false])
+    assert.deepEqual([bastion.disconnects, destination.disconnects], [1, 1])
 })
 
-test('jump hosts are followed along the whole chain', async () => {
-    const world = createTabbyLikeSSH()
+testEachLifecycle('jump hosts are followed along the whole chain', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
     world.profiles = [
         { id: 'ssh:office', type: 'ssh', name: 'office', options: { host: 'office', user: 'me', jumpHost: 'ssh:inner' } },
         { id: 'ssh:inner', type: 'ssh', name: 'inner', options: { host: 'inner', user: 'me', port: 22, jumpHost: 'ssh:outer' } },
@@ -418,10 +544,13 @@ test('jump hosts are followed along the whole chain', async () => {
     ]
     await world.create({ host: 'et.internal', sshProfile: 'ssh:office', reuseSshProfileCredentials: true }).run()
     assert.deepEqual(world.sessions.map(x => x.profile.options.host), ['outer', 'inner', 'et.internal'])
-    assert.equal(world.sessions[0].forwardedTo.addressToConnectTo, 'inner')
-    assert.equal(world.sessions[1].forwardedTo.addressToConnectTo, 'et.internal')
-    assert.equal(world.sessions[1].forwardedTo.portToConnectTo, 22)
-    assert.equal(world.sessions.every(x => x.disconnects > 0), true)
+    const [outer, inner] = world.sessions.map(x => x.connection)
+    assert.equal(outer.forwardedTo.addressToConnectTo, 'inner')
+    assert.equal(inner.forwardedTo.addressToConnectTo, 'et.internal')
+    assert.equal(inner.forwardedTo.portToConnectTo, 22)
+    await settle(20)
+    assert.deepEqual(world.sessions.map(x => x.connected), [false, false, false])
+    assert.deepEqual(world.sessions.map(x => x.disconnects), [1, 1, 1])
 })
 
 test('a jump host that is missing, or that leads back to itself, is an error', async () => {
@@ -440,19 +569,20 @@ test('a jump host that is missing, or that leads back to itself, is an error', a
     assert.equal(world.sessions.length, 0)
 })
 
-test('a jump host that fails takes nothing down with it but the bootstrap', async () => {
-    const world = createTabbyLikeSSH()
-    world.profiles = [
-        { id: 'ssh:office', type: 'ssh', name: 'office', options: { host: 'office', user: 'me', jumpHost: 'ssh:bastion' } },
-        { id: 'ssh:bastion', type: 'ssh', name: 'bastion', options: { host: 'bastion', user: 'gate', port: 22 } },
-    ]
-    world.connect = async session => {
-        if (session.profile.options.host === 'et.internal') {
-            throw new Error('Authentication rejected')
+testEachLifecycle('a destination that fails leaves no jump host connected', async lifecycle => {
+    for (const failure of ['connect', 'authenticate']) {
+        const world = createTabbyLikeSSH(lifecycle)
+        world.profiles = bastionProfiles
+        world[failure] = async session => {
+            if (session.via) {
+                throw new Error(`Could not ${failure}`)
+            }
         }
+        await assert.rejects(world.create(throughBastion).run(), new RegExp(`Could not ${failure}`))
+        await settle(20)
+        assert.deepEqual(world.sessions.map(x => x.connected), [false, false])
+        assert.equal(world.sessions[0].disconnects, 1, 'the jump host was left connected')
     }
-    await assert.rejects(world.create({ host: 'et.internal', sshProfile: 'ssh:office', reuseSshProfileCredentials: true }).run(), /Authentication rejected/)
-    assert.equal(world.sessions[0].disconnects > 0, true, 'the jump host connection was left open')
 })
 
 test('a linked jump host profile keeps its own user', async () => {

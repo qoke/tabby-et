@@ -5,35 +5,30 @@
 
 const { createLoader, createLogger, Subject, ReplaySubject } = require('./load.cjs')
 const { createFakeEtServer } = require('./fakeEtServer.cjs')
+const { createSSHSession } = require('./tabbySSH.cjs')
 
 const id = 'RegressionTestId'
 const passkey = 'RegressionTestPasskey00000000000'
 
-function createSessionFixture () {
+/** `lifecycle` is that of the SSH session: see tabbySSH.cjs. */
+function createSessionFixture ({ lifecycle = 'master' } = {}) {
     /**
      * The bootstrap's SSH session, scripted. `behavior.start` lets a test hold
-     * the SSH connection open; the exec channel always prints the session key.
+     * the login open, and `behavior.connect` the connection before it. The exec
+     * channel always prints the session key. `profiles` are the SSH profiles
+     * that the ET profile can link to.
      */
-    const ssh = { sessions: [], behavior: {}, uniqueIds: false, issued: 0 }
-    class SSHSession {
-        constructor (_injector, profile) {
-            this.profile = profile
-            this.serviceMessage$ = new Subject()
-            this.keyboardInteractivePrompt$ = new Subject()
-            this.willDestroy$ = new Subject()
-            this.authUsername = null
-            this.started = false
-            this.destroyed = false
+    const ssh = { sessions: [], behavior: {}, profiles: [], uniqueIds: false, issued: 0 }
+    class SSHSession extends createSSHSession(lifecycle, {
+        connect: session => ssh.behavior.connect?.(session),
+        prompt: session => ssh.behavior.start?.(session),
+        get prompted () { return ssh.behavior.prompted },
+    }) {
+        constructor (injector, profile) {
+            super(injector, profile)
             this.inputs = []
             this.eofCount = 0
             ssh.sessions.push(this)
-        }
-
-        async start () {
-            this.started = true
-            await ssh.behavior.start?.(this)
-            // tabby-ssh asks for a name when the profile has none.
-            this.authUsername = this.profile.options.user || ssh.behavior.prompted || null
         }
 
         async openExecChannel (command) {
@@ -48,12 +43,6 @@ function createSessionFixture () {
                 eof: async () => { this.eofCount++ },
             }
         }
-
-        async destroy () {
-            this.destroyed = true
-            this.willDestroy$.next()
-            this.willDestroy$.complete()
-        }
     }
 
     const load = createLoader({
@@ -66,7 +55,10 @@ function createSessionFixture () {
         const services = new Map([
             [core.LogService, { create: () => createLogger() }],
             [core.ConfigService, { store: { et: { debugProtocol: false, defaultEtterminalPath: null } } }],
-            [core.ProfilesService, { getConfigProxyForProfile: profile => profile, getProfiles: async () => [] }],
+            [core.ProfilesService, {
+                getConfigProxyForProfile: profile => profile,
+                getProfiles: async () => JSON.parse(JSON.stringify(ssh.profiles)),
+            }],
         ])
         return { get: token => services.get(token) }
     }
@@ -106,6 +98,7 @@ function createSessionFixture () {
     async function startServer (options = {}) {
         ssh.sessions = []
         ssh.behavior = {}
+        ssh.profiles = []
         ssh.uniqueIds = !!options.acceptAnyId
         ssh.issued = 0
         const server = new FakeEtServer({ id, passkey, ...options })
