@@ -511,6 +511,52 @@ testEachLifecycle('a destination that does not answer holds up neither run() nor
     assert.equal(destination.connected, false, 'the destination was left connected')
 })
 
+testEachLifecycle('a jump host that is lost while the destination waits on the user ends the bootstrap', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
+    world.profiles = bastionProfiles
+    world.prompt = async session => {
+        if (session.via) {
+            await new Promise(() => {})
+        }
+    }
+    const running = await startBootstrap(world, throughBastion)
+    const [bastion, destination] = world.sessions
+
+    bastion.drop()
+
+    assert.match(await running.settled(), /connection to bastion was lost/)
+    await settle(20)
+    assert.equal(destination.connected, false, 'the destination was left connected')
+    assert.equal(destination.disconnects, 1)
+    // Nothing is left to disconnect there, which 'pr-11649' tries even so.
+    assert.equal(bastion.disconnects, lifecycle === 'pr-11649' ? 1 : 0)
+})
+
+testEachLifecycle('a jump host that is gone before the destination is started ends the bootstrap too', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
+    world.profiles = bastionProfiles
+    world.connect = async session => {
+        if (session.via) {
+            // Destroyed by now, so willDestroy$ has nothing more to say.
+            world.sessions[0].willDestroy$.complete()
+            await new Promise(() => {})
+        }
+    }
+    let outcome = null
+    world.create(throughBastion).run().catch(err => { outcome = err.message })
+    await waitFor(() => outcome, 'run() to settle')
+    assert.match(outcome, /connection to bastion was lost/)
+})
+
+testEachLifecycle('a server that hangs up on a login that it refuses is said to have refused it', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
+    world.authenticate = async session => {
+        session.drop()
+        return false
+    }
+    await assert.rejects(world.create().run(), /Authentication rejected/)
+})
+
 test('other sessions are terminated for the user who logged in', async () => {
     const world = createTabbyLikeSSH()
     world.prompted = 'typed-at-the-prompt'

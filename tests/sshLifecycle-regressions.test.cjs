@@ -2,7 +2,8 @@
 
 // A tab, or a session, that is closed while SSH is still logging in. Whichever
 // Tabby it is in, the SSH connection has to go too, it has to be told so only
-// once, and nothing may come of it later.
+// once, and nothing may come of it later. And the other way round: the SSH
+// connection that goes while the tab waits for an answer.
 
 const assert = require('node:assert/strict')
 
@@ -144,6 +145,36 @@ testEachLifecycle('a tab that is closed before SSH has connected leaves no SSH c
         assertDisconnectedOnce(ssh.sessions[0])
         assert.equal(tab.activeKIPrompt, null, 'a tab that was closed was handed a prompt')
         assert.deepEqual(tab.errors, [])
+    } finally {
+        await tab.destroy()
+        await server.close()
+    }
+})
+
+testEachLifecycle('a prompt that goes with the jump host behind it is explained, and nothing waits for it', async lifecycle => {
+    const { server, ssh, answers, asked, createTab } = await createWorld(lifecycle, PROMPT)
+    ssh.profiles = [
+        { id: 'ssh:office', type: 'ssh', name: 'office', options: { host: 'office', user: 'me', jumpHost: 'ssh:bastion' } },
+        { id: 'ssh:bastion', type: 'ssh', name: 'bastion', options: { host: 'bastion', user: 'gate', port: 22 } },
+    ]
+    const tab = createTab()
+    Object.assign(tab.profile.options, { sshProfile: 'ssh:office', reuseSshProfileCredentials: true })
+    try {
+        let settled = false
+        void tab.initializeSession().then(() => { settled = true })
+        await asked(1)
+        answers[0]() // the password of the jump host
+        await asked(2)
+        const [bastion, destination] = ssh.sessions
+
+        bastion.drop()
+        await waitFor(() => !tab.activeKIPrompt, 'the prompt to go')
+        await waitFor(() => settled, 'the tab to give up on an answer that cannot come')
+        assert.equal(tab.spinnerActive, false)
+        assert.equal(tab.errors.length, 1)
+        assert.match(tab.errors[0][0], /connection to bastion was lost/)
+        await settle(20)
+        assertDisconnectedOnce(destination)
     } finally {
         await tab.destroy()
         await server.close()

@@ -171,6 +171,17 @@ function createSSHSession (lifecycle, script) {
             this.willDestroy$.complete()
             this.serviceMessage$.complete()
         }
+
+        /** The connection drops, for which tabby-ssh destroys the session, from a timer. */
+        drop () {
+            this.connection.open = false
+            this.previouslyDisconnected = true
+            setTimeout(() => {
+                void this.destroy()
+                // 'pr-11649' disconnects even so. That error is tabby-ssh's own.
+                this.disconnecting?.catch(() => null)
+            })
+        }
     }
 }
 

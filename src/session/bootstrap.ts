@@ -224,8 +224,29 @@ export class ETBootstrap {
         this.sshSessionCreated.next(session)
         const starting = session.start()
         opened.push({ session, starting })
-        await this.orCancelled(starting)
+        await this.orCancelled(Promise.race([starting, this.lossOf(opened)]))
         return session
+    }
+
+    /**
+     * Rejects when one of these SSH sessions is destroyed by tabby-ssh, which
+     * is what it does when a connection has dropped.
+     *
+     * start() does not always notice. While the destination waits for the
+     * answer to a prompt, the jump host that it is reached through can go, and
+     * the destination goes on waiting. The tab has taken the prompt away by
+     * then, as it does when any of these sessions is destroyed, so no answer
+     * is going to come. Where start() does notice, it is the first to say so,
+     * since tabby-ssh destroys the session from a timer, and it knows more.
+     */
+    private lossOf (opened: OpenedSession[]): Promise<never> {
+        return new Promise((_, reject) => {
+            for (const { session } of opened) {
+                const lost = () => reject(new Error(`The SSH connection to ${route(session.profile).host} was lost while logging in`))
+                // A session that was destroyed earlier says only that it is complete.
+                session.willDestroy$.subscribe({ next: lost, complete: lost })
+            }
+        })
     }
 
     /**
