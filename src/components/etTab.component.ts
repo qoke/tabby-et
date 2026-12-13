@@ -201,7 +201,10 @@ export class ETTabComponent extends ConnectableTerminalTabComponent<ETProfile> {
             this.bootstrapProfile = this.profileForPrompts(s)
             // A prompt is only worth showing while something waits for the
             // answer. The bootstrap disconnects once it has the session key, or
-            // has failed, and the prompt goes with it.
+            // has failed, and the prompt goes with it. willDestroy$ is complete
+            // once it has fired, and a later subscription would not hear of it.
+            // This one is in time: the bootstrap announces an SSH session
+            // before it starts it.
             this.attachSessionHandler(s.willDestroy$, () => this.shown(() => {
                 this.activeKIPrompt = null
             }))

@@ -455,7 +455,9 @@ export class ETSession extends BaseSession {
         this.stopKeepalive()
         this.probe?.destroy()
         // An SSH bootstrap may be parked on a prompt that nobody is going to
-        // answer now; without this it, and start(), would wait forever.
+        // answer now; without this it, and start(), would wait forever. It is
+        // also what disconnects SSH, however far that has got: super.destroy()
+        // knows nothing of it.
         this.bootstrap?.cancel()
         this.forwards.dispose()
         this.connection?.shutdown()

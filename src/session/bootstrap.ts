@@ -115,6 +115,12 @@ export class ETBootstrap {
      * an unknown host key - so it cannot be relied on to settle by itself once
      * the tab that would have shown the prompt is gone. run() rejects at once
      * and disconnects the SSH session on its way out.
+     *
+     * A login that waits at a keyboard-interactive prompt can stay connected
+     * for longer. russh (0.63.3) ignores disconnect() until the prompt has an
+     * answer, and Tabby, as of December 2026, gives none when it destroys the
+     * session. The server then ends the connection when the time that it
+     * allows for a login is up, 2 minutes by default for OpenSSH.
      */
     cancel (): void {
         if (this.cancelled) {
