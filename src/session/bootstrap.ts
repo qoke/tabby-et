@@ -18,6 +18,8 @@ const BOOTSTRAP_TIMEOUT = 30000
 /** How often an abandoned SSH session is looked at for its client, and for how long at most. */
 const ABANDON_POLL_INTERVAL = 100
 const ABANDON_POLL_LIMIT = 120000
+/** How long a jump host waits at most for the SSH session that runs through it to disconnect. */
+const DISCONNECT_LIMIT = 1000
 
 /**
  * What the bootstrap relies on in tabby-ssh beyond starting a session and
@@ -62,6 +64,13 @@ function internals (session: SSHSession): SSHSessionInternals {
 interface OpenedSession {
     session: SSHSession
     starting: Promise<void>
+}
+
+/** Wait for `work`, which does not fail, but for no longer than `limit`. */
+async function atMost (limit: number, work: Promise<void>): Promise<void> {
+    let timer: any = null
+    await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, limit) })])
+    clearTimeout(timer)
 }
 
 /** The options of an SSH profile that decide how it is reached. */
@@ -115,8 +124,8 @@ export class ETBootstrap {
      *
      * SSHSession.start() can wait on the user indefinitely - a password prompt,
      * an unknown host key - so it cannot be relied on to settle by itself once
-     * the tab that would have shown the prompt is gone. run() rejects at once
-     * and disconnects the SSH session on its way out.
+     * the tab that would have shown the prompt is gone. run() rejects without
+     * it, and disconnects the SSH sessions on its way out.
      *
      * A login that waits at a keyboard-interactive prompt can stay connected
      * for longer. russh (0.63.3) ignores disconnect() until the prompt has an
@@ -176,13 +185,19 @@ export class ETBootstrap {
             return output.credentials
         } finally {
             // ET does not need the SSH connections after the bootstrap. The
-            // destination goes first, since it runs through the others. None
-            // is waited for: on Tabby master destroy() takes as long as russh
-            // does to disconnect, and russh first waits for the answer to
-            // what it last asked the server. One server that does not answer
-            // would keep the other hops connected, and the caller waiting.
+            // destination goes first, since it runs through the others.
+            //
+            // On Tabby master destroy() takes as long as russh does to
+            // disconnect, and russh first waits for the answer to what it last
+            // asked the server. The jump host has to stay for that, but not
+            // for longer than an answer takes: a server that never gives one
+            // would keep the jump host connected, and the caller waiting.
+            let closing: Promise<void>|null = null
             for (const { session, starting } of opened.reverse()) {
-                this.close(session, starting)
+                if (closing) {
+                    await atMost(DISCONNECT_LIMIT, closing)
+                }
+                closing = this.close(session, starting)
             }
         }
     }
@@ -271,8 +286,11 @@ export class ETBootstrap {
      * no client at the time, nothing disconnects the one that start() goes on
      * to create. So destroy() is called once here, and a client that comes
      * after it is seen to without it.
+     *
+     * Resolves when destroy() does. Before that PR it does so at once, and since
+     * then once russh has disconnected.
      */
-    private close (session: SSHSession, starting: Promise<void>): void {
+    private async close (session: SSHSession, starting: Promise<void>): Promise<void> {
         if (this.cancelled) {
             this.keepSavedPassword(session)
         }
@@ -285,7 +303,7 @@ export class ETBootstrap {
         if (!client) {
             this.abandon(session, starting)
         }
-        void session.destroy().catch(() => { /* best effort */ })
+        await session.destroy().catch(() => { /* best effort */ })
     }
 
     /**

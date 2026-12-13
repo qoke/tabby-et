@@ -528,7 +528,7 @@ testEachLifecycle('cancelling while the jump host is still connecting goes no fu
     assert.equal(intervals.size, 0)
 })
 
-testEachLifecycle('a destination that does not answer holds up neither run() nor the jump host', async lifecycle => {
+testEachLifecycle('a destination that does not answer does not hold up run() or the jump host for long', async lifecycle => {
     const world = createTabbyLikeSSH(lifecycle)
     world.profiles = bastionProfiles
     let answer = null
@@ -539,17 +539,47 @@ testEachLifecycle('a destination that does not answer holds up neither run() nor
     }
     const running = await startBootstrap(world, throughBastion)
     const [bastion, destination] = world.sessions
+    const before = armedTimers()
 
     running.cancel()
     assert.match(await running.settled(), /cancelled/)
     await settle(20)
     assert.equal(bastion.connected, false, 'the jump host was left connected')
     assert.deepEqual([bastion.disconnects, destination.disconnects], [1, 1])
+    assert.equal(armedTimers(), before, 'a timer was left behind')
 
     // russh disconnects once it has the answer that it was waiting for.
     answer()
     await settle(20)
     assert.equal(destination.connected, false, 'the destination was left connected')
+})
+
+testEachLifecycle('a destination that is about to answer still has its jump host to do it through', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
+    world.profiles = bastionProfiles
+    let answer = null
+    world.authenticate = async session => {
+        if (session.via) {
+            await new Promise(resolve => { answer = resolve })
+        }
+    }
+    const running = await startBootstrap(world, throughBastion)
+    const [bastion, destination] = world.sessions
+    const before = armedTimers()
+
+    running.cancel()
+    await settle(100)
+    // destroy() does not say when it is done on 'pr-11649', so there is nothing to wait for.
+    assert.equal(bastion.connected, lifecycle !== 'pr-11649', 'the jump host did not wait for the destination')
+    // Counted here, since start() on 'master-fixed' disconnects once more itself.
+    assert.equal(destination.disconnects, 1)
+
+    answer()
+    await settle(20)
+    assert.match(await running.settled(), /cancelled/)
+    assert.deepEqual(world.sessions.map(x => x.connected), [false, false])
+    assert.equal(bastion.disconnects, 1)
+    assert.equal(armedTimers(), before, 'a timer was left behind')
 })
 
 testEachLifecycle('a jump host that is lost while the destination waits on the user ends the bootstrap', async lifecycle => {
