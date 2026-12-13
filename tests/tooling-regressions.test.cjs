@@ -80,6 +80,8 @@ test('the workflows use the Node that Tabby is built with, and nothing in them r
         const versions = [...workflow.matchAll(/node-version: (.*)$/gm)].map(x => x[1])
         assert.deepEqual([...new Set(versions)], ["'22'"], name)
     }
+    // The types say what there is to call. Those of a newer Node have more.
+    assert.match(JSON.parse(read('package.json')).devDependencies['@types/node'], /^\^22\./)
 })
 
 test('npm publishing is isolated from build code behind release approval', () => {
