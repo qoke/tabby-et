@@ -442,6 +442,47 @@ testEachLifecycle('an SSH session whose login was refused is not disconnected ag
     assert.equal(world.sessions[0].disconnects, 1)
 })
 
+testEachLifecycle('a saved password survives a login that the user ends, and not one that the server refuses', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
+    const passwords = new Set(['tester@example.com'])
+    const stored = {
+        passwords,
+        async deletePassword (profile, user) {
+            this.passwords.delete(`${user}@${profile.options.host}`)
+        },
+    }
+    world.passwordStorage = stored
+    let fail = null
+    world.authenticate = () => new Promise(resolve => { fail = () => resolve(false) })
+    const running = await startBootstrap(world)
+    running.cancel()
+    assert.match(await running.settled(), /cancelled/)
+    fail()
+    await settle(20)
+    assert.deepEqual([...passwords], ['tester@example.com'], 'closing the tab cost the user a saved password')
+
+    // Other SSH tabs have the same storage, and it has to go on working for them.
+    assert.equal(world.passwordStorage, stored)
+    world.authenticate = async () => false
+    await assert.rejects(world.create().run(), /Authentication rejected/)
+    assert.deepEqual([...passwords], [], 'a password that the server refused was kept')
+})
+
+testEachLifecycle('a saved password that makes the server hang up is deleted, however that is noticed', async lifecycle => {
+    // Kept, it would be tried every time, and the user never asked for another.
+    const world = createTabbyLikeSSH(lifecycle)
+    const deleted = []
+    world.passwordStorage = { deletePassword: async (profile, user) => { deleted.push(`${user}@${profile.options.host}`) } }
+    world.authenticate = async session => {
+        session.drop()
+        await settle(50) // and it is the lost connection that run() hears of first
+        return false
+    }
+    await assert.rejects(world.create().run(), /was lost/)
+    await settle(100)
+    assert.deepEqual(deleted, ['tester@example.com'])
+})
+
 testEachLifecycle('cancelling while the destination is still connecting disconnects every hop', async (lifecycle, t) => {
     const world = createTabbyLikeSSH(lifecycle)
     const intervals = watchIntervals(t)

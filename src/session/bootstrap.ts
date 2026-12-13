@@ -30,6 +30,8 @@ interface SSHSessionInternals {
     authUsername?: string|null
     /** A channel through a jump host for start() to connect over. */
     jumpChannel?: unknown
+    /** Tabby's saved passwords. start() deletes the one for its server when the login fails. */
+    passwordStorage?: { deletePassword: () => Promise<void> }
     /**
      * The client. It does not exist until start() has connected, and it has not
      * connected before the host key of the server is accepted. Logging in puts
@@ -267,6 +269,9 @@ export class ETBootstrap {
      * after it is seen to without it.
      */
     private close (session: SSHSession, starting: Promise<void>): void {
+        if (this.cancelled) {
+            this.keepSavedPassword(session)
+        }
         const client = internals(session).ssh
         if (client?.destructed) {
             // It has been told: by start(), when the server refused the login,
@@ -277,6 +282,24 @@ export class ETBootstrap {
             this.abandon(session, starting)
         }
         void session.destroy().catch(() => { /* best effort */ })
+    }
+
+    /**
+     * Keep tabby-ssh from deleting the password that it has saved for a server,
+     * where it is the user who ends the login.
+     *
+     * start() cannot tell that from a server that refuses the login. Cut off
+     * while it tries a key, it deletes the saved password, which it may not
+     * have got round to trying.
+     */
+    private keepSavedPassword (session: SSHSession): void {
+        const { passwordStorage } = internals(session)
+        if (passwordStorage) {
+            // Not in the storage itself, which is the same for every SSH tab.
+            internals(session).passwordStorage = Object.create(passwordStorage, {
+                deletePassword: { value: async () => { /* kept */ } },
+            })
+        }
     }
 
     /**

@@ -91,6 +91,7 @@ class AuthenticatedSSHClient extends SSHClient {
  * - prompt(session): the user, at a password dialog or at a prompt in the tab.
  * - authenticate(session): the server again. It refuses the login with false.
  * - prompted: the user name that is typed in when the profile has none.
+ * - passwordStorage: Tabby's, which all its SSH sessions share.
  */
 function createSSHSession (lifecycle, script) {
     return class SSHSession {
@@ -102,6 +103,7 @@ function createSSHSession (lifecycle, script) {
             this.started = false
             this.connection = null
             this.previouslyDisconnected = false
+            this.passwordStorage = script.passwordStorage ?? { deletePassword: async () => {} }
             this.serviceMessage$ = new Subject()
             this.keyboardInteractivePrompt$ = new Subject()
             this.willDestroy$ = new Subject()
@@ -133,12 +135,20 @@ function createSSHSession (lifecycle, script) {
             this.stopIfDestroyed()
 
             const client = await this.ssh.authenticate(async () => script.authenticate?.(this))
-            this.stopIfDestroyed()
             if (!client) {
+                // To start(), a server that hangs up has refused the login, and
+                // not been left, though the session has been destroyed for it.
+                if (!this.previouslyDisconnected) {
+                    this.stopIfDestroyed()
+                }
+                // Where this is the connection going in the middle of a key, and
+                // not the server refusing it, tabby-ssh does not know better.
                 this.ssh.disconnect().catch(() => null)
+                void this.passwordStorage.deletePassword(this.profile, this.authUsername)
                 throw new Error('Authentication rejected')
             }
             this.ssh = client
+            this.stopIfDestroyed()
             this.open = true
         }
 
