@@ -36,8 +36,8 @@ jobs:
             echo "::error::tabby_ref must be master or a full 40-character commit SHA"
             exit 1
           fi
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
@@ -46,7 +46,7 @@ jobs:
       - run: npm run check:bundle
       - run: npm test
       - run: npm pack --ignore-scripts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tabby-et-plugin
           path: tabby-eternal-terminal-*.tgz
@@ -60,19 +60,19 @@ jobs:
     needs: plugin
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: tabby-et
       # The whole history, because Tabby names its version after the last
       # release, which it finds by its tag.
       - name: Check out Tabby master
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Eugeny/tabby
           ref: ${{ inputs.tabby_ref || 'master' }}
           path: tabby
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
       - name: Install Tabby dependencies
@@ -89,7 +89,7 @@ jobs:
       - name: Build Tabby
         working-directory: tabby
         run: yarn run build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tabby-et-plugin
           path: packed
@@ -119,14 +119,14 @@ jobs:
       # The whole history, because Tabby names its version after the last
       # release, which it finds by its tag.
       - name: Check out Tabby master
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Eugeny/tabby
           ref: ${{ inputs.tabby_ref || 'master' }}
           fetch-depth: 0
       - name: Record Tabby source commit
         run: git rev-parse HEAD > tabby-commit.txt
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
       - run: rustup target add ${{ matrix.rust_triple }}
@@ -173,7 +173,7 @@ jobs:
           for archive in dist/*.dmg dist/*.zip; do
             mv "$archive" "${archive%.*}-et-preview-run-${GITHUB_RUN_ID}.${archive##*.}"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tabby-macos-${{ matrix.arch }}-run-${{ github.run_id }}
           path: |
@@ -191,10 +191,10 @@ jobs:
       matrix:
         arch: [arm64, x86_64]
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tabby-macos-${{ matrix.arch }}-run-${{ github.run_id }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tabby-et-plugin
           path: packed

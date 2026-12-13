@@ -66,6 +66,22 @@ test('the plugin is compiled for what zone.js can follow, and the package is che
     assert.match(read('scripts/check-bundle.mjs'), /isAwaitExpression/)
 })
 
+test('the workflows use the Node that Tabby is built with, and nothing in them runs on Node 20', () => {
+    // What an action itself runs on is its own choice, and GitHub has Node 20
+    // and Node 24 for that. These are the first versions that run on Node 24.
+    const first = { checkout: 5, 'setup-node': 5, 'upload-artifact': 6, 'download-artifact': 7 }
+    for (const name of fs.readdirSync(path.join(root, '.github/workflows'))) {
+        const workflow = read(`.github/workflows/${name}`)
+        for (const [, used] of workflow.matchAll(/uses: (.*)$/gm)) {
+            const [, action, major] = used.match(/^actions\/([\w-]+)@[0-9a-f]{40} # v(\d+)\.\d+\.\d+$/) ?? []
+            assert.ok(action, `${name} does not pin ${used} to a commit, with its version behind it`)
+            assert.ok(Number(major) >= first[action], `${name} runs ${used} on Node 20`)
+        }
+        const versions = [...workflow.matchAll(/node-version: (.*)$/gm)].map(x => x[1])
+        assert.deepEqual([...new Set(versions)], ["'22'"], name)
+    }
+})
+
 test('npm publishing is isolated from build code behind release approval', () => {
     const workflow = read('.github/workflows/publish.yml')
     const build = job('publish.yml', 'build')
