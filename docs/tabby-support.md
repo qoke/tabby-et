@@ -129,10 +129,10 @@ What each line does:
 This step shows that the source you are about to build has the change. Run:
 
 ```sh
-git merge-base --is-ancestor 751163fe9ed0f209ce0bd29833725fcbe4826794 HEAD && echo "This Tabby has the change"
+git branch --contains 751163fe9ed0f209ce0bd29833725fcbe4826794
 ```
 
-Expect it to print `This Tabby has the change`. If it prints nothing, or an error, you are not on Tabby's `master` branch: run `git checkout master` and `git pull`, and try again.
+Expect it to print `* master`. It lists the branches that have the change, and the star marks the one you are on. If it prints an error, or a line without a star, run `git checkout master` and `git pull`, and try again.
 
 To read the change in full, run `git show 751163fe9ed0f209ce0bd29833725fcbe4826794` (press `q` to leave it). It should match the change shown earlier on this page. You can also see it on GitHub, in the [Files changed tab of pull request #11649](https://github.com/Eugeny/tabby/pull/11649/files).
 
