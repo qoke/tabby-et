@@ -166,9 +166,13 @@ export class ETBootstrap {
             return output.credentials
         } finally {
             // ET does not need the SSH connections after the bootstrap. The
-            // destination goes first, since it runs through the others.
+            // destination goes first, since it runs through the others. None
+            // is waited for: on Tabby master destroy() takes as long as russh
+            // does to disconnect, and russh first waits for the answer to
+            // what it last asked the server. One server that does not answer
+            // would keep the other hops connected, and the caller waiting.
             for (const { session, starting } of opened.reverse()) {
-                await this.close(session, starting)
+                this.close(session, starting)
             }
         }
     }
@@ -235,7 +239,7 @@ export class ETBootstrap {
      * to create. So destroy() is called once here, and a client that comes
      * after it is seen to without it.
      */
-    private async close (session: SSHSession, starting: Promise<void>): Promise<void> {
+    private close (session: SSHSession, starting: Promise<void>): void {
         const client = internals(session).ssh
         if (client?.destructed) {
             // It has been told: by start(), when the server refused the login,
@@ -245,7 +249,7 @@ export class ETBootstrap {
         if (!client) {
             this.abandon(session, starting)
         }
-        await session.destroy().catch(() => { /* best effort */ })
+        void session.destroy().catch(() => { /* best effort */ })
     }
 
     /**

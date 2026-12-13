@@ -487,6 +487,30 @@ testEachLifecycle('cancelling while the jump host is still connecting goes no fu
     assert.equal(intervals.size, 0)
 })
 
+testEachLifecycle('a destination that does not answer holds up neither run() nor the jump host', async lifecycle => {
+    const world = createTabbyLikeSSH(lifecycle)
+    world.profiles = bastionProfiles
+    let answer = null
+    world.authenticate = async session => {
+        if (session.via) {
+            await new Promise(resolve => { answer = resolve })
+        }
+    }
+    const running = await startBootstrap(world, throughBastion)
+    const [bastion, destination] = world.sessions
+
+    running.cancel()
+    assert.match(await running.settled(), /cancelled/)
+    await settle(20)
+    assert.equal(bastion.connected, false, 'the jump host was left connected')
+    assert.deepEqual([bastion.disconnects, destination.disconnects], [1, 1])
+
+    // russh disconnects once it has the answer that it was waiting for.
+    answer()
+    await settle(20)
+    assert.equal(destination.connected, false, 'the destination was left connected')
+})
+
 test('other sessions are terminated for the user who logged in', async () => {
     const world = createTabbyLikeSSH()
     world.prompted = 'typed-at-the-prompt'
