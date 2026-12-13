@@ -165,6 +165,8 @@ export class ETBootstrap {
             // Credentials are sent over the channel, never in remote argv or logs.
             this.logger.debug(`Bootstrap command: ${redactCredentials(command)}`)
 
+            // A channel does not say so when the connection under it is lost.
+            this.lossOf(opened).catch(err => this.abortCapture?.(err))
             const output = await this.orCancelled(
                 this.execAndCapture(session, command, getCaptureLimit(this.profile.options.bootstrapCaptureLimit), stdin),
             )
@@ -250,7 +252,9 @@ export class ETBootstrap {
     private lossOf (opened: OpenedSession[]): Promise<never> {
         return new Promise((_, reject) => {
             for (const { session } of opened) {
-                const lost = () => reject(new Error(`The SSH connection to ${route(session.profile).host} was lost while logging in`))
+                // Tabby asks for no host where a profile has a proxy command.
+                const server = resolveText(route(session.profile).host) ?? session.profile.name
+                const lost = () => reject(new Error(`The SSH connection to ${server} was lost before the session could start`))
                 // A session that was destroyed earlier says only that it is complete.
                 session.willDestroy$.subscribe({ next: lost, complete: lost })
             }

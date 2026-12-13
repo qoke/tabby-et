@@ -589,6 +589,37 @@ testEachLifecycle('a jump host that is gone before the destination is started en
     assert.match(outcome, /connection to bastion was lost/)
 })
 
+testEachLifecycle('a connection that is lost while etterminal starts ends the bootstrap', async lifecycle => {
+    // russh completes what a channel reports, and does not say that it closed.
+    const lost = channel => Object.values(channel).forEach(x => x.complete?.())
+    for (const hop of ['bastion', 'et.internal']) {
+        const world = createTabbyLikeSSH(lifecycle)
+        world.profiles = bastionProfiles
+        const channel = silentChannel()
+        world.openExecChannel = () => channel
+        const before = armedTimers()
+        const running = await startBootstrap(world, throughBastion)
+
+        lost(channel)
+        world.sessions.find(x => x.profile.options.host === hop).drop()
+
+        assert.match(await running.settled(), new RegExp(`connection to ${hop} was lost`))
+        await settle(20)
+        assert.deepEqual(world.sessions.map(x => x.connected), [false, false])
+        assert.equal(armedTimers(), before, 'the capture timeout outlived the bootstrap')
+    }
+})
+
+test('a lost connection to a server with no host goes by the name of its profile', async () => {
+    // Tabby asks for no host where a profile has a proxy command.
+    const world = createTabbyLikeSSH()
+    world.profiles = bastionProfiles.map(x => x.name === 'bastion' ? { ...x, options: { ...x.options, host: '' } } : x)
+    world.prompt = session => session.via ? new Promise(() => {}) : null
+    const running = await startBootstrap(world, throughBastion)
+    world.sessions[0].drop()
+    assert.match(await running.settled(), /connection to bastion was lost/)
+})
+
 testEachLifecycle('a server that hangs up on a login that it refuses is said to have refused it', async lifecycle => {
     const world = createTabbyLikeSSH(lifecycle)
     world.authenticate = async session => {
