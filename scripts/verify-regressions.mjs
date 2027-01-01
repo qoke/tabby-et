@@ -90,7 +90,10 @@ let status = 0
 try {
     const before = path.join(scratch, 'before')
     mkdirSync(before)
-    execFileSync('tar', ['-x', '-C', before], { input: execFileSync('git', ['archive', commit, 'src', 'tsconfig.json'], { cwd: root, maxBuffer: 1 << 28 }) })
+    // The tests also read the manifest, documentation, build scripts and workflows.
+    // Only the tests themselves should come from the working tree.
+    const archive = execFileSync('git', ['archive', commit, '--', '.', ':(exclude)tests'], { cwd: root, maxBuffer: 1 << 28 })
+    execFileSync('tar', ['-x', '-C', before], { input: archive })
     cpSync(path.join(root, 'tests'), path.join(before, 'tests'), { recursive: true })
     symlinkSync(path.join(root, 'node_modules'), path.join(before, 'node_modules'), 'dir')
 

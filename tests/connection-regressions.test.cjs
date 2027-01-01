@@ -139,7 +139,7 @@ test('the writer hands a new socket only the packets no recovery covered', () =>
     assert.equal(replacement.length, 1, 'exactly the packet the catch-up did not carry')
     assert.equal(replacement[0].readInt32BE(0), replacement[0].length - 4)
 
-    // connection.recover() attaches, and so does connection.attach() after it.
+    // A fresh socket must not get another copy of the pending packets.
     writer.attach({ write: frame => replacement.push(frame) })
     assert.equal(replacement.length, 1, 'attaching again must not resend')
     assert.equal(writer.sequenceNumber, 3)
@@ -307,4 +307,116 @@ test('cleartext handshake errors are not copied into persistent logs', async () 
     assert.match(logger.lines[0], /connection handshake/)
     assert.doesNotMatch(logger.lines[0], /refused|RegressionTest|secret|\u001b/)
     connection.shutdown()
+})
+
+test('a blocking peer can finish a large catch-up before reading ours', async t => {
+    const { EventEmitter } = require('node:events')
+    const { ByteReader } = load('src/protocol/byteReader.ts')
+    const { HANDSHAKE_TIMEOUT } = load('src/protocol/constants.ts')
+    t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
+
+    // The peer writes its entire catch-up before reading ours. Our socket
+    // will only drain when the peer can send the last byte of its message.
+    const connection = connectTo({ port: 1 })
+    const socket = new EventEmitter()
+    socket.bytesRead = 0
+    socket.pause = () => { socket.paused = true }
+    socket.resume = () => { socket.paused = false }
+    socket.write = () => false
+    const reader = new ByteReader(socket)
+    const incoming = bytes => {
+        socket.bytesRead += bytes.length
+        socket.emit('data', bytes)
+    }
+    // A default SequenceHeader, then a catch-up with a large unknown field.
+    const body = new ProtoWriter().bytes(2, Buffer.alloc(8 * 1024 * 1024)).finish()
+    const headers = Buffer.alloc(16)
+    headers.writeBigInt64LE(BigInt(body.length), 8)
+    incoming(headers)
+    const recovery = connection.recover(socket, reader)
+    recovery.catch(() => {})
+    try {
+        await new Promise(resolve => setImmediate(resolve))
+        incoming(body.subarray(0, -1))
+        t.mock.timers.tick(HANDSHAKE_TIMEOUT / 2)
+        assert.ok(!socket.paused, 'the client stopped reading while waiting for its own socket to drain')
+        incoming(body.subarray(-1))
+        t.mock.timers.tick(HANDSHAKE_TIMEOUT / 2)
+        socket.emit('drain')
+        await recovery
+    } finally {
+        socket.emit('close')
+        reader.dispose()
+        connection.shutdown()
+    }
+})
+
+test('a session lost with an unconfirmed catch-up observes the reconnect limit', async () => {
+    const server = await startServer()
+    const connection = connectTo(server, { maxReconnectAttempts: 1 })
+    const reasons = []
+    connection.ended$.subscribe(reason => reasons.push(reason))
+    try {
+        await connection.connect()
+        connection.forceReconnect()
+        connection.writePacket(TERMINAL_BUFFER, Buffer.from('during the outage'))
+        await waitFor(() => connection.state === 'connected', 'first reconnect')
+        assert.equal(connection.awaitsConfirmation, true)
+
+        server.dropConnection()
+        await waitFor(() => reasons.length || server.handshakes > 2, 'the retry limit to be enforced')
+        assert.equal(server.handshakes, 2, 'attempted another reconnect without confirmation')
+        assert.match(reasons[0], /after 1 attempts/)
+    } finally {
+        connection.shutdown()
+        await server.close()
+    }
+})
+
+test('a second connect cannot replace a live socket or compete with a reconnect', async () => {
+    const server = await startServer()
+    const connection = connectTo(server)
+    try {
+        await connection.connect()
+        await assert.rejects(connection.connect(), /already/)
+        assert.equal(connection.state, 'connected')
+        connection.forceReconnect()
+        await assert.rejects(connection.connect(), /already/)
+        assert.equal(connection.state, 'reconnecting')
+        assert.equal(server.handshakes, 1)
+    } finally {
+        connection.shutdown()
+        await server.close()
+    }
+})
+
+test('shutdown from a drain callback leaves the connection ended', async () => {
+    const server = await startServer()
+    const connection = connectTo(server)
+    try {
+        connection.drained$.subscribe(() => connection.shutdown())
+        await connection.connect()
+        assert.equal(connection.state, 'ended')
+    } finally {
+        connection.shutdown()
+        await server.close()
+    }
+})
+
+test('a bad frame buffered alongside the handshake starts recovery', async () => {
+    const server = await startServer()
+    const connection = connectTo(server)
+    try {
+        const request = connection.sendConnectRequest.bind(connection)
+        connection.sendConnectRequest = async (socket, reader) => {
+            const status = await request(socket, reader)
+            socket.emit('data', Buffer.from([0, 0, 0, 2, 1, TERMINAL_BUFFER]))
+            return status
+        }
+        await connection.connect()
+        assert.equal(connection.state, 'reconnecting')
+    } finally {
+        connection.shutdown()
+        await server.close()
+    }
 })

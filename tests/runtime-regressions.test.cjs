@@ -207,3 +207,11 @@ test('quick connect round trips IPv6 and rejects malformed port suffixes', () =>
     assert.throws(() => parseTunnelSpec('123garbage:80', portTypes.Local))
     assert.throws(() => parseTunnelSpec('8000-8001-8002:80-81', portTypes.Local))
 })
+
+test('log entries escape C1 controls and Unicode line breaks as well as ASCII controls', () => {
+    const { sanitizeLogText } = load('src/redact.ts')
+    const message = 'before\u0085\u009b31m\u007f\u2028\u2029after'
+    const logged = sanitizeLogText(message)
+    assert.doesNotMatch(logged, /[\u007f-\u009f\u2028\u2029]/)
+    assert.equal(JSON.parse(logged), message)
+})

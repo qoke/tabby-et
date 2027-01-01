@@ -105,3 +105,17 @@ test('a --host value goes through the same address parser as a destination', () 
     assert.deepEqual(parseQuickConnectQuery('et --host [::1] -p 2224 -u bob'),
         { host: '::1', user: 'bob', port: 2224 })
 })
+
+test('pasted command arguments stay together even when they contain spaces and options', () => {
+    const target = { host: 'example.org', user: 'alice', port: 2223 }
+    assert.deepEqual(parseQuickConnectQuery('et -c "echo --host wrong" -p 2223 alice@example.org'), target)
+    assert.deepEqual(parseQuickConnectQuery("et --host='alice:secret@example.org' --port=\"2223\""), target)
+    assert.deepEqual(parseQuickConnectQuery('et alice@example.org:2223 && et --host other'), target)
+    assert.doesNotThrow(() => parseQuickConnectQuery('et -c "${" example.org'))
+})
+
+test('short options with attached values and the end of options are respected', () => {
+    const target = { host: 'example.org', user: 'alice', port: 2223 }
+    assert.deepEqual(parseQuickConnectQuery('et -ualice -p2223 example.org'), target)
+    assert.deepEqual(parseQuickConnectQuery('et -- alice@example.org:2223 --port 9000'), target)
+})

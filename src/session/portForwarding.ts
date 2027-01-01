@@ -298,7 +298,12 @@ export class ETPortForwardHandler {
             const server = createServer(socket => this.onLocalConnection(config, socket))
             const onListenError = (err: Error) => reject(err)
             server.once('error', onListenError)
-            server.listen(config.port, config.host, () => {
+            // Node expects a bare IP literal. Never turn a malformed address
+            // into the empty string, which would bind every interface.
+            const host = config.host.trim() || config.host
+            const literal = /^\[(.+)\]$/.exec(host)?.[1]
+            const bindAddress = literal && isIP(literal) ? literal : host
+            server.listen(config.port, bindAddress, () => {
                 server.removeListener('error', onListenError)
                 if (this.disposed) {
                     server.close()
@@ -517,8 +522,12 @@ export class ETPortForwardHandler {
         const entry = this.unassigned.get(token)
         this.unassigned.delete(token)
 
-        if (!entry) {
-            this.logger.warn(`Destination response for an unknown token ${token}`)
+        if (entry) {
+            clearTimeout(entry.timer)
+        }
+        // destroy() can precede the 'close' that drops the entry.
+        if (!entry || entry.socket.destroyed) {
+            this.logger.warn(`Destination response for an inactive token ${token}`)
             // The local client may have timed out or closed while the peer was
             // connecting. Release the peer's new socket if its id is not already
             // in use by another live source connection.
@@ -529,7 +538,6 @@ export class ETPortForwardHandler {
             }
             return
         }
-        clearTimeout(entry.timer)
         if (response.hasError) {
             // The user needs the reason; persistent logs must not receive raw
             // server-controlled text, reflected credentials, or terminal data.
@@ -800,7 +808,14 @@ export class ETPortForwardHandler {
                 this.throttled.add(socket)
             }
         })
-        socket.on('end', () => this.release(role, socketId, socket, { closed: true }))
+        socket.on('end', () => {
+            // Node ends the writable side after this event. Anything still
+            // waiting in our queue must reach the socket before then.
+            if (this.isLive(role, socketId, socket)) {
+                this.flushWaiting(socket)
+                this.release(role, socketId, socket, { closed: true })
+            }
+        })
         socket.on('error', err => {
             this.logger.warn(`Forwarded socket ${socketId} failed: ${err.message}`)
             this.release(role, socketId, socket, { error: 'Local connection failed' })
@@ -926,13 +941,7 @@ export class ETPortForwardHandler {
             // the socket to notice the local endpoint hanging up.
             this.throttled.delete(socket)
             socket.resume()
-            // What was waiting for the socket goes first, and is the socket's
-            // to deliver from here on.
-            const waiting = this.waiting.get(socket)
-            this.waiting.delete(socket)
-            for (const piece of waiting?.pieces ?? []) {
-                socket.write(piece)
-            }
+            this.flushWaiting(socket)
             socket.end()
             return
         }
@@ -952,6 +961,15 @@ export class ETPortForwardHandler {
             } else if (backlog > UNREMARKABLE_LOCAL_WRITE_BACKLOG) {
                 this.boundTotalBacklog()
             }
+        }
+    }
+
+    /** Hand all queued bytes to the socket before either end closes the tunnel. */
+    private flushWaiting (socket: Socket): void {
+        const waiting = this.waiting.get(socket)
+        this.waiting.delete(socket)
+        for (const piece of waiting?.pieces ?? []) {
+            socket.write(piece)
         }
     }
 

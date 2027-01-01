@@ -1,3 +1,4 @@
+import { parse } from 'shell-quote'
 import { DEFAULT_ET_PORT } from './protocol/constants'
 
 export interface ETQuickConnectTarget {
@@ -24,6 +25,30 @@ function parsePortOrDefault (text: string): number {
 }
 
 /**
+ * Keep quoted arguments together and stop at the first shell operator.
+ * A pasted command is never executed and has no access to our environment.
+ */
+function commandWords (raw: string): string[] {
+    const words: string[] = []
+    try {
+        for (const token of parse(raw, key => '$' + key)) {
+            if (typeof token === 'string') {
+                words.push(token)
+            } else if ('pattern' in token) {
+                // A URL with a query string looks like a shell glob.
+                words.push(token.pattern)
+            } else {
+                break
+            }
+        }
+    } catch {
+        // An incomplete shell expression while typing is not a destination.
+        return []
+    }
+    return words.slice(1)
+}
+
+/**
  * What an `et` command line says of where to connect to: the destination,
  * which is the first word that is neither an option nor the value of one, and
  * the options that say the same things.
@@ -32,15 +57,22 @@ function readCommandLine (words: string[]): { destination: string, port?: string
     const said: { destination: string, port?: string, user?: string, host?: string } = { destination: '' }
     for (let i = 0; i < words.length; i++) {
         const word = words[i]
+        if (word === '--') {
+            said.destination ||= words[i + 1] ?? ''
+            break
+        }
         if (!word.startsWith('-')) {
             said.destination ||= word
             continue
         }
-        const [, name, attached] = /^(--?[^=]*)(?:=(.*))?$/.exec(word) ?? []
+        // Long options take =value. Short ones also accept -p2223.
+        const name = word.startsWith('--') ? word.split('=', 1)[0] : word.slice(0, 2)
         if (!OPTIONS_WITH_A_VALUE.has(name)) {
             continue
         }
-        const value = attached ?? words[++i] ?? ''
+        const value = word.length > name.length
+            ? word.slice(name.length).replace(/^=/, '')
+            : words[++i] ?? ''
         if (name === '-p' || name === '--port') {
             said.port = value
         } else if (name === '-u' || name === '--username') {
@@ -77,7 +109,7 @@ export function parseQuickConnectQuery (query: string): ETQuickConnectTarget {
         return parseAddress(raw)
     }
 
-    const line = readCommandLine(raw.split(/\s+/).slice(1))
+    const line = readCommandLine(commandWords(raw))
     const destination = parseAddress(line.destination)
     const target = line.host ? parseAddress(line.host, destination) : destination
     if (line.port !== undefined) {

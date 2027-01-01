@@ -51,7 +51,8 @@ export class ETPortForwardingConfigComponent implements DoCheck {
      * turns up in `model`, as the object that was submitted, and one that never
      * does is still in the form to be corrected and tried again.
      */
-    private pending: { forwards: ForwardedPortConfig[], spec: string|null }|null = null
+    private pendingForward: ForwardedPortConfig|null = null
+    private pendingImport: { forwards: ForwardedPortConfig[], spec: string }|null = null
 
     constructor () {
         this.reset()
@@ -68,6 +69,10 @@ export class ETPortForwardingConfigComponent implements DoCheck {
      * tunnel still ends at this machine's localhost.
      */
     exposesToNetwork (fw: ForwardedPortConfig): boolean {
+        // The client explicitly requests localhost for an empty reverse bind.
+        if (fw.type === PortForwardType.Remote && typeof fw.host === 'string' && !fw.host.trim()) {
+            return false
+        }
         return !isLoopbackBindAddress(fw.host)
     }
 
@@ -95,7 +100,7 @@ export class ETPortForwardingConfigComponent implements DoCheck {
         // A copy, because the form goes on being edited, and what it has
         // handed over is no longer the form's to change.
         const forward = { ...this.newForward }
-        this.pending = { forwards: [forward], spec: null }
+        this.pendingForward = forward
         this.forwardAdded.emit(forward)
         this.settle()
     }
@@ -116,7 +121,7 @@ export class ETPortForwardingConfigComponent implements DoCheck {
             this.specError = e instanceof Error ? e.message : String(e)
             return
         }
-        this.pending = { forwards, spec: this.spec }
+        this.pendingImport = { forwards, spec: this.spec }
         for (const fw of forwards) {
             this.forwardAdded.emit(fw)
         }
@@ -125,7 +130,14 @@ export class ETPortForwardingConfigComponent implements DoCheck {
 
     /** Clear from the form whatever has been added since it was submitted. */
     private settle (): void {
-        const pending = this.pending
+        // A single submission and an import can be awaiting their binds at once.
+        if (this.pendingForward && this.model?.includes(this.pendingForward)) {
+            if (sameForward(this.newForward, this.pendingForward)) {
+                this.reset()
+            }
+            this.pendingForward = null
+        }
+        const pending = this.pendingImport
         if (!pending) {
             return
         }
@@ -134,18 +146,13 @@ export class ETPortForwardingConfigComponent implements DoCheck {
         if (waiting.length && waiting.length === pending.forwards.length) {
             return
         }
-        if (pending.spec === null) {
-            // Unless something else has been typed into the form since.
-            if (sameForward(this.newForward, pending.forwards[0])) {
-                this.reset()
-            }
-        } else if (this.spec === pending.spec) {
+        if (this.spec === pending.spec) {
             this.spec = waiting.map(specFor).join(', ')
             pending.spec = this.spec
         }
         pending.forwards = waiting
         if (!waiting.length) {
-            this.pending = null
+            this.pendingImport = null
         }
     }
 }

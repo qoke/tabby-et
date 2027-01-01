@@ -188,6 +188,9 @@ export class ByteReader {
         if (this.disposed || this.buffered < size) {
             return null
         }
+        if (size === 0) {
+            return Buffer.alloc(0)
+        }
         if (this.chunks[0].length >= size) {
             return this.chunks[0].subarray(0, size)
         }
@@ -208,6 +211,9 @@ export class ByteReader {
         if (this.disposed || this.waiter || this.buffered < size) {
             return null
         }
+        if (size === 0) {
+            return Buffer.alloc(0)
+        }
         const out = this.take(size)
         this.updateFlow()
         return out
@@ -227,6 +233,10 @@ export class ByteReader {
         if (size === 0) {
             return Promise.resolve(Buffer.alloc(0))
         }
+        // A pending read owns the prefix even if a smaller read could finish.
+        if (this.waiter) {
+            return Promise.reject(new Error('ByteReader: concurrent reads are not supported'))
+        }
         if (this.buffered >= size) {
             const out = this.take(size)
             this.updateFlow()
@@ -234,9 +244,6 @@ export class ByteReader {
         }
         if (this.failure) {
             return Promise.reject(this.failure)
-        }
-        if (this.waiter) {
-            return Promise.reject(new Error('ByteReader: concurrent reads are not supported'))
         }
         return new Promise<Buffer>((resolve, reject) => {
             const waiter: Waiter = { size, timeoutMs: timeoutMs ?? 0, timer: null, resolve, reject }

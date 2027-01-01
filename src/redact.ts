@@ -30,4 +30,5 @@ export function redactCredentials (text: string, credentials?: ETCredentialPair)
 /** Make untrusted text one safe log line, including all control characters. */
 export function sanitizeLogText (text: string, credentials?: ETCredentialPair): string {
     return JSON.stringify(redactCredentials(text, credentials))
+        .replace(/[\u007f-\u009f\u2028\u2029]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
 }

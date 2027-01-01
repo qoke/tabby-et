@@ -83,7 +83,7 @@ export function resolveScripts (value: unknown): ResolvedScript[] {
         return []
     }
     const scripts: ResolvedScript[] = []
-    for (const script of value) {
+    for (const [index, script] of value.entries()) {
         if (typeof script !== 'object' || script === null || Array.isArray(script)) {
             continue
         }
@@ -91,10 +91,24 @@ export function resolveScripts (value: unknown): ResolvedScript[] {
         if (send === null) {
             continue
         }
+        const expect = asText(script.expect)
+        if (expect === null && script.expect != null) {
+            throw new Error(`Login script ${index + 1} needs a text prompt`)
+        }
+        const isRegex = resolveFlag(script.isRegex)
+        if (isRegex && expect) {
+            // Tabby compiles the expression on each incoming chunk. An invalid
+            // pattern would interrupt delivery of all subsequent output.
+            try {
+                new RegExp(expect, 'g')
+            } catch {
+                throw new Error(`Login script ${index + 1} has an invalid regular expression`)
+            }
+        }
         scripts.push({
-            expect: asText(script.expect) ?? '',
+            expect: expect ?? '',
             send,
-            isRegex: resolveFlag(script.isRegex),
+            isRegex,
             optional: resolveFlag(script.optional),
         })
     }

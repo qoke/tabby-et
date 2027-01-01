@@ -191,3 +191,27 @@ test('the list says where a tunnel ends, which is not where a saved forward may 
     assert.match(list, /localhost:\{\{fw\.targetPort\}\}/)
     assert.doesNotMatch(list, /fw\.targetAddress/)
 })
+
+test('adding a single forward while an import is pending settles both submissions', () => {
+    const form = createForm()
+    form.spec = '9000:80, 9001:81'
+    form.importSpec()
+    fill(form)
+    form.addForward()
+
+    // The first imported port and the separately submitted forward bound.
+    form.model.push(form.submitted[0], form.submitted[2])
+    form.detectChanges()
+    assert.deepEqual(form.newForward, untouched)
+    assert.equal(form.spec, '9001:81')
+})
+
+test('the network warning follows the bind default for a blank remote address', () => {
+    const form = createForm()
+    for (const host of ['', '   ']) {
+        fill(form, { type: 'Remote', host })
+        assert.equal(form.exposesToNetwork(form.newForward), false)
+    }
+    fill(form, { type: 'Local', host: '' })
+    assert.equal(form.exposesToNetwork(form.newForward), true)
+})

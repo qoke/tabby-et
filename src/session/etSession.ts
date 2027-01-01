@@ -18,7 +18,7 @@ import {
     encodeTerminalBuffer, encodeTerminalInfo,
 } from '../protocol/messages'
 import { ETBootstrap, ETCredentials } from './bootstrap'
-import { sanitizeLogText } from '../redact'
+import { redactCredentials, sanitizeLogText } from '../redact'
 import { resolveEnvironment, resolveFlag, resolvePort, resolveScripts, resolveText } from './options'
 import { ETPortForwardHandler } from './portForwarding'
 
@@ -70,6 +70,8 @@ export class ETSession extends BaseSession {
     private droppedInputSinceReconnect = false
     /** Input is being refused while connected, and the user has been told. */
     private refusingInput = false
+    /** Each session owns one bootstrap and one ET connection. */
+    private started = false
     /** Set by destroy(). start() stops at the next step once it is. */
     private disposed = false
     /** INITIAL_PAYLOAD has been written, so terminal input may follow it. */
@@ -93,7 +95,7 @@ export class ETSession extends BaseSession {
             // silently corrupt a tunnelled byte stream, so the handler needs to
             // know. No connection at all counts as a drop.
             (header, payload, urgent) => this.connection?.writePacket(header, payload, urgent) ?? false,
-            msg => this.emitServiceMessage(msg),
+            (msg, options) => this.emitServiceMessage(msg, options),
             () => this.connection?.congested ?? false,
         )
     }
@@ -105,10 +107,18 @@ export class ETSession extends BaseSession {
      * the session is live, whichever step happened to be in flight.
      */
     async start (): Promise<void> {
+        this.throwIfDestroyed()
+        if (this.started) {
+            throw new Error('This ET session has already started')
+        }
+        this.started = true
         try {
             await this.connect()
         } catch (err) {
-            throw this.disposed ? new ETSessionDestroyedError() : err
+            this.throwIfDestroyed()
+            // A refused or timed-out session can already own a live socket.
+            await this.destroy()
+            throw err
         }
     }
 
@@ -126,7 +136,6 @@ export class ETSession extends BaseSession {
 
     private async connect (): Promise<void> {
         const o = this.profile.options
-        this.throwIfDestroyed()
 
         const host = resolveText(o.host)
         if (!host) {
@@ -154,25 +163,26 @@ export class ETSession extends BaseSession {
             s.keyboardInteractivePrompt$.subscribe(p => this.kiPrompt.next(p))
         })
 
-        let credentials = await this.bootstrap.run()
+        // The jump bootstrap may report messages containing the destination
+        // credentials. Keep them available for redaction from here on.
+        this.credentials = await this.bootstrap.run()
         this.throwIfDestroyed()
 
         // 2b. ET-native jump host: bootstrap the jump host with the same credentials.
         if (jumpHost) {
             this.emitServiceMessage(colors.bgBlue.black(' JUMP ') + ` Preparing ${jumpHost}`)
-            credentials = await this.bootstrap.run({
-                credentials,
+            this.credentials = await this.bootstrap.run({
+                credentials: this.credentials,
                 jumpTo: { host, port },
             })
             this.throwIfDestroyed()
         }
 
-        this.credentials = credentials
         this.connection = new ETClientConnection({
             host: target.host,
             port: target.port,
-            id: credentials.id,
-            passkey: credentials.passkey,
+            id: this.credentials.id,
+            passkey: this.credentials.passkey,
             maxReconnectAttempts: o.maxReconnectAttempts,
             // A jump host is told the key after etterminal has said that it
             // is ready, which is what we were waiting for to connect. For a
@@ -205,8 +215,8 @@ export class ETSession extends BaseSession {
         this.throwIfDestroyed()
 
         // 6. Go live.
+        // A reconnect may already be in progress. The connection owns its state.
         this.open = true
-        this.connectionState = 'connected'
         this.sendTerminalInfo()
         this.startKeepalive()
         this.loginScriptProcessor?.executeUnconditionalScripts()
@@ -318,7 +328,8 @@ export class ETSession extends BaseSession {
                     const response = decodeInitialResponse(payload)
                     const pending = this.initialResponse
                     if (response.hasError) {
-                        pending?.reject(new Error(`The ET server refused the session: ${response.error}`))
+                        const reason = redactCredentials(stripAnsi(response.error ?? ''), this.credentials ?? undefined)
+                        pending?.reject(new Error(`The ET server refused the session: ${reason}`))
                     } else {
                         pending?.resolve()
                     }
@@ -496,11 +507,12 @@ export class ETSession extends BaseSession {
     }
 
     emitServiceMessage (msg: string, options?: { notify?: boolean, log?: boolean }): void {
+        const text = stripAnsi(msg)
         if (options?.notify !== false) {
-            this.serviceMessage.next(msg)
+            this.serviceMessage.next(redactCredentials(text, this.credentials ?? undefined))
         }
         if (options?.log !== false) {
-            this.logger.info(sanitizeLogText(stripAnsi(msg), this.credentials ?? undefined))
+            this.logger.info(sanitizeLogText(text, this.credentials ?? undefined))
         }
     }
 

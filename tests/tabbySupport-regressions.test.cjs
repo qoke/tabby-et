@@ -110,6 +110,7 @@ test('a tab on a released Tabby says what is wrong and connects to nothing', asy
     await tab.initializeSession()
 
     assert.equal(tab.session, null)
+    assert.equal(tab.connectionState, 'ended')
     assert.equal(tab.errors.length, 1)
     assert.match(tab.errors[0][0], /cannot open Eternal Terminal connections/)
     assert.match(written.join(''), /docs\/tabby-support\.md/)

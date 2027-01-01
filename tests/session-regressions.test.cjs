@@ -2,6 +2,7 @@
 
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const { Socket } = require('node:net')
 
 const { waitFor } = require('./support/load.cjs')
 const { createSessionFixture } = require('./support/sessionFixture.cjs')
@@ -9,8 +10,8 @@ const { createSessionFixture } = require('./support/sessionFixture.cjs')
 const { load, ssh, createInjector, createProfile, startServer, id, passkey } = createSessionFixture()
 const { ETSession } = load('src/session/etSession.ts')
 const { ETPacketType } = load('src/protocol/constants.ts')
-const { decodeTerminalBuffer } = load('src/protocol/messages.ts')
-const { decodeFields, getRepeatedBytes, getString } = load('src/protocol/protobuf.ts')
+const { decodeTerminalBuffer, encodePortForwardDestinationResponse } = load('src/protocol/messages.ts')
+const { ProtoWriter, decodeFields, getRepeatedBytes, getString } = load('src/protocol/protobuf.ts')
 
 async function setup (options) {
     const server = await startServer()
@@ -134,6 +135,19 @@ test('a session destroyed during the handshake never goes live', async () => {
         await waitFor(() => server.connections === 0, 'the server to see the disconnect', 1000)
         assert.equal(session.open, false)
         assert.equal(session.keepaliveTimer, null)
+    } finally {
+        await session.destroy()
+        await server.close()
+    }
+})
+
+test('finishing local forwards preserves a reconnect that started while they were binding', async () => {
+    const { server, session } = await setup()
+    session.forwards.startLocalForwards = async () => session.forceReconnect()
+    try {
+        await startOrFail(session, server)
+        assert.equal(session.connection.state, 'reconnecting')
+        assert.equal(session.connectionState, 'reconnecting')
     } finally {
         await session.destroy()
         await server.close()
@@ -354,7 +368,58 @@ test('a tunnel bound to an IPv6 address is not asked of a server that was reache
     }
 })
 
-test('service logs exclude raw errors and escape and redact the rest', async () => {
+test('the session keeps a forwarding refusal out of the log and reports the reason to the UI', async () => {
+    const { server, session } = await setup()
+    const socket = new Socket()
+    const messages = []
+    session.serviceMessage$.subscribe(message => messages.push(message))
+    try {
+        await startOrFail(session, server)
+        session.forwards.onLocalConnection({ targetAddress: 'localhost', targetPort: 80 }, socket)
+        const reason = 'upstream refused /private/path'
+        server.send(ETPacketType.PORT_FORWARD_DESTINATION_RESPONSE,
+            encodePortForwardDestinationResponse({ clientFd: 1, hasError: true, error: reason }))
+        await waitFor(() => messages.some(message => message.includes(reason)), 'the forwarding error')
+        assert.ok(!session.logger.lines.some(line => line.includes(reason)))
+    } finally {
+        socket.destroy()
+        await session.destroy()
+        await server.close()
+    }
+})
+
+test('a refused session reports its reason without echoing credentials', async () => {
+    const { server, session } = await setup()
+    server.hooks.initialResponse = () => new ProtoWriter().string(1, `denied ${id} with ${passkey}`).finish()
+    try {
+        await assert.rejects(session.start(), /denied \[redacted\] with \[redacted\]/)
+    } finally {
+        await session.destroy()
+        await server.close()
+    }
+})
+
+test('jump SSH messages cannot echo the destination credentials', async () => {
+    const { server, session } = await setup({ jumpHost: '127.0.0.1' })
+    session.profile.options.jumpPort = server.port
+    const messages = []
+    session.serviceMessage$.subscribe(message => messages.push(message))
+    ssh.behavior.start = async s => {
+        if (ssh.sessions.length === 2) {
+            s.serviceMessage$.next(`Preparing ${id} with ${passkey}`)
+        }
+    }
+    try {
+        await startOrFail(session, server)
+        assert.ok(messages.includes('Preparing [redacted] with [redacted]'))
+        assert.ok(!session.logger.lines.some(line => line.includes(passkey)))
+    } finally {
+        await session.destroy()
+        await server.close()
+    }
+})
+
+test('service messages hide credentials and keep raw errors out of logs', async () => {
     const session = new ETSession(createInjector(), createProfile(1))
     session.credentials = { id, passkey }
     const messages = []
@@ -362,7 +427,7 @@ test('service logs exclude raw errors and escape and redact the rest', async () 
     const hostile = `Remote failure\n${id}/${passkey}\n\u001b[31msecret`
 
     session.emitServiceMessage(hostile, { log: false })
-    assert.deepEqual(messages, [hostile], 'the UI lost the server error')
+    assert.deepEqual(messages, ['Remote failure\n[redacted]/[redacted]\nsecret'])
     assert.deepEqual(session.logger.lines, [], 'a raw server error reached persistent logs')
 
     session.emitServiceMessage(`notice ${id} ${passkey}\nnext`)
@@ -373,4 +438,41 @@ test('service logs exclude raw errors and escape and redact the rest', async () 
     assert.ok(logged.includes('[redacted]'))
     assert.ok(logged.includes('\\nnext'), 'a newline was left as a log-line break')
     await session.destroy()
+})
+
+test('a second start cannot replace a session during bootstrap or after it connects', async () => {
+    const { server, session } = await setup()
+    let finish
+    ssh.behavior.start = () => new Promise(resolve => { finish = resolve })
+    const starting = session.start()
+    starting.catch(() => {})
+    try {
+        await waitFor(() => finish, 'the first bootstrap')
+        // Stop any duplicate attempt before it can overwrite the SSH session.
+        session.ping = async () => { throw new Error('duplicate probe') }
+        await assert.rejects(session.start(), /already started/)
+        finish()
+        await starting
+        await assert.rejects(session.start(), /already started/)
+        assert.equal(server.handshakes, 1)
+        assert.equal(session.open, true)
+    } finally {
+        finish?.()
+        await session.destroy()
+        await server.close()
+    }
+})
+
+test('a failed start releases its connection even without a tab to clean it up', async () => {
+    const { server, session } = await setup()
+    server.hooks.initialResponse = () => new ProtoWriter().string(1, 'session refused').finish()
+    try {
+        await assert.rejects(session.start(), /session refused/)
+        assert.equal(session.connectionState, 'ended')
+        await waitFor(() => server.connections === 0, 'the refused connection to close')
+        assert.equal(session.open, false)
+    } finally {
+        await session.destroy()
+        await server.close()
+    }
 })

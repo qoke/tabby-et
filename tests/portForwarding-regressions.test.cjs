@@ -711,3 +711,66 @@ test('a forwarding error reaches the UI but not persistent logs', () => {
         handler.dispose()
     }
 })
+
+test('a local EOF flushes the queued tunnel data before ending the writable side', async () => {
+    const service = await startLocalService()
+    const { handler, packets, sentData } = createHandler()
+    try {
+        const socketId = await openReverseTunnel(handler, packets, service)
+        const socket = handler.destinationSockets.get(socketId)
+        const received = []
+        let ended = false
+        service.connections[0].on('data', data => received.push(data))
+        service.connections[0].on('end', () => { ended = true })
+
+        // Hold the first write in the socket, so the second waits in the
+        // handler when the local service finishes sending its request.
+        socket.cork()
+        sendTo(handler, socketId, Buffer.from('first'))
+        sendTo(handler, socketId, Buffer.from('second'))
+        service.connections[0].end()
+        await waitFor(() => sentData().some(x => x.closed), 'the local EOF to be reported')
+        socket.uncork()
+        await waitFor(() => ended, 'the response to finish')
+        assert.equal(Buffer.concat(received).toString(), 'firstsecond')
+    } finally {
+        handler.dispose()
+        await service.close()
+    }
+})
+
+test('a destination response crossing a destroyed local socket releases the peer socket', () => {
+    const { handler, sentData } = createHandler()
+    const socket = new net.Socket()
+    try {
+        handler.onLocalConnection({ targetAddress: 'localhost', targetPort: 80 }, socket)
+        socket.destroy()
+        // The close event that removes the request has not fired yet.
+        handler.handlePacket(ETPacketType.PORT_FORWARD_DESTINATION_RESPONSE,
+            encodePortForwardDestinationResponse({ clientFd: 1, socketId: 7, hasError: false }))
+        assert.deepEqual(sentData().map(x => [x.socketId, x.closed]), [[7, true]])
+        assert.equal(handler.sourceSockets.size, 0)
+    } finally {
+        handler.dispose()
+    }
+})
+
+test('a local forward binds bracketed IPv6 and padded addresses as the form recognizes them', async t => {
+    const { handler } = createHandler()
+    const binds = []
+    // Record the address passed to Node even where IPv6 is disabled.
+    const listen = net.Server.prototype.listen
+    t.mock.method(net.Server.prototype, 'listen', function (port, host, ready) {
+        binds.push(host)
+        return listen.call(this, port, '127.0.0.1', ready)
+    })
+    try {
+        for (const host of ['[::1]', ' 127.0.0.1 ', ' localhost ', '[]', '   ']) {
+            await handler.addLocalForward({ type: 'Local', host, port: 0, targetAddress: 'localhost', targetPort: 80 })
+        }
+        // Malformed or whitespace-only addresses must never turn into a wildcard bind.
+        assert.deepEqual(binds, ['::1', '127.0.0.1', 'localhost', '[]', '   '])
+    } finally {
+        handler.dispose()
+    }
+})

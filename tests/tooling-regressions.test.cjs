@@ -109,3 +109,28 @@ test('npm publishing is isolated from build code behind release approval', () =>
     }
     assert.doesNotMatch(workflow, /uses: actions\/\w+@v\d+\b/)
 })
+
+test('regression comparisons include the revision’s files outside src', t => {
+    const { execFileSync } = require('node:child_process')
+    const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'et-compare-'))
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+    const git = (...args) => execFileSync('git', args, { cwd })
+    for (const dir of ['scripts', 'src', 'tests', 'node_modules']) {
+        fs.mkdirSync(path.join(cwd, dir))
+    }
+    const script = 'scripts/verify-regressions.mjs'
+    fs.copyFileSync(path.join(root, script), path.join(cwd, script))
+    fs.writeFileSync(path.join(cwd, 'src/index.ts'), '')
+    fs.writeFileSync(path.join(cwd, 'tsconfig.json'), '{}')
+    fs.writeFileSync(path.join(cwd, 'package.json'), '{}')
+    git('init', '-q')
+    git('add', '.')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--no-gpg-sign', '-qm', 'base')
+    fs.writeFileSync(path.join(cwd, 'tests/package.test.cjs'), `
+        require('node:test').test('can read the manifest', () => require('../package.json'))
+    `)
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    const result = execFileSync(process.execPath, [script, 'HEAD'], { cwd, env, encoding: 'utf8' })
+    assert.match(result, /1 more, which hold on both/, result)
+})

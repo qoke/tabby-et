@@ -35,6 +35,17 @@ export class ETProfileSettingsComponent implements ProfileSettingsComponent<ETPr
         if (!Array.isArray(saved) || forwards.length !== saved.length) {
             this.profile.options.forwardedPorts = forwards
         }
+        // Tabby's login editor binds to each entry and pushes new ones.
+        // Keep incomplete scripts editable so the user can correct them.
+        const scripts = this.profile.options.scripts
+        if (!Array.isArray(scripts)) {
+            this.profile.options.scripts = []
+        } else {
+            const editable = scripts.filter(s => s && typeof s === 'object' && !Array.isArray(s))
+            if (editable.length !== scripts.length) {
+                this.profile.options.scripts = editable
+            }
+        }
         this.sshProfiles = (await this.profilesService.getProfiles({ includeBuiltin: false }))
             .filter(x => x.type === 'ssh' && x !== this.profile)
         this.sshProfiles.sort(firstBy(x => this.getSSHProfileLabel(x)))

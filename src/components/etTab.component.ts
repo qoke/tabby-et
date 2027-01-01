@@ -56,7 +56,8 @@ export class ETTabComponent extends ConnectableTerminalTabComponent<ETProfile> {
         super(injector)
         this.enableToolbar = true
         this.sessionChanged$.subscribe(() => {
-            this.activeKIPrompt = null
+            this.recentInputs = ''
+            this.clearBootstrapPrompt()
         })
     }
 
@@ -155,6 +156,7 @@ export class ETTabComponent extends ConnectableTerminalTabComponent<ETProfile> {
         // instead, in the tab, before anything is sent anywhere.
         const support = tabbySupport()
         if (!support.supported) {
+            this.connectionState = 'ended'
             this.notifications.error('This Tabby cannot open Eternal Terminal connections yet. The tab says how to fix it.', this.etNotificationTitle)
             void this.write(unsupportedTabbyTerminalText(support)).catch(() => undefined)
             return
@@ -166,9 +168,9 @@ export class ETTabComponent extends ConnectableTerminalTabComponent<ETProfile> {
         try {
             session = new ETSession(this.injector, this.profile)
         } catch (e) {
-            // Nothing that a profile may hold should get here. But what does
-            // leaves a tab with no session, which shows nothing and says
-            // nothing, unless it is said here.
+            // A malformed login script can fail before there is a session
+            // to report the error or update the connection indicator.
+            this.connectionState = 'ended'
             this.notifications.error(e instanceof Error ? e.message : String(e), this.etNotificationTitle)
             void replaced?.destroy()
             return
@@ -206,7 +208,9 @@ export class ETTabComponent extends ConnectableTerminalTabComponent<ETProfile> {
             // This one is in time: the bootstrap announces an SSH session
             // before it starts it.
             this.attachSessionHandler(s.willDestroy$, () => this.shown(() => {
-                this.activeKIPrompt = null
+                if (this.bootstrapSSH === s) {
+                    this.clearBootstrapPrompt()
+                }
             }))
         }))
 
@@ -224,9 +228,7 @@ export class ETTabComponent extends ConnectableTerminalTabComponent<ETProfile> {
             if (!(e instanceof ETSessionDestroyedError)) {
                 this.shown(() => this.notifications.error(e instanceof Error ? e.message : String(e), this.etNotificationTitle))
             }
-            // A session that failed mid-start() never set open=true, so the tab's
-            // close path would skip BaseSession.destroy() and leak its timers and
-            // local port listeners. Tear it down here instead.
+            // start() cleans up its own failures. Also cover a failed resize.
             await session.destroy().catch(() => { /* already down */ })
         } finally {
             // Shown, whatever came of it: a session that is open has a button
@@ -239,6 +241,12 @@ export class ETTabComponent extends ConnectableTerminalTabComponent<ETProfile> {
                 }
             })
         }
+    }
+
+    private clearBootstrapPrompt (): void {
+        this.activeKIPrompt = null
+        this.bootstrapSSH = null
+        this.bootstrapProfile = null
     }
 
     /**
@@ -378,6 +386,6 @@ export class ETTabComponent extends ConnectableTerminalTabComponent<ETProfile> {
     protected isSessionExplicitlyTerminated (): boolean {
         return super.isSessionExplicitlyTerminated()
             || this.recentInputs.charCodeAt(this.recentInputs.length - 1) === 4
-            || this.recentInputs.endsWith('exit\r')
+            || /(?:^|[\r\n])[ \t]*exit[ \t]*\r$/.test(this.recentInputs)
     }
 }

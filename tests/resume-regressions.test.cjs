@@ -497,7 +497,11 @@ test('the test server sends its catch-up before it has read ours, as etserver do
         let arrived = false
         const writeProtoToTheEnd = connection.writeProtoToTheEnd.bind(connection)
         connection.writeProtoToTheEnd = async (socket, message) => {
-            await waitFor(() => connection.pendingHandshake.byteReader.buffered > 0, "the server's catch-up", 3000)
+            // Already buffered with the sequence header, or arriving later
+            // and consumed immediately by the concurrent catch-up read.
+            const before = socket.bytesRead
+            const reader = connection.pendingHandshake.byteReader
+            await waitFor(() => reader.buffered > 0 || socket.bytesRead > before, "the server's catch-up", 3000)
             arrived = true
             return writeProtoToTheEnd(socket, message)
         }

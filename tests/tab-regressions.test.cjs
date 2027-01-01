@@ -442,3 +442,54 @@ test('what the window has to show is done where Angular sees it, and the rest is
         await server.close()
     }
 })
+
+test('an exit typed in a previous session cannot close its replacement', async () => {
+    const server = await startServer({ acceptAnyId: true })
+    const tab = createTab(server.port)
+    tab.profile.behaviorOnSessionEnd = 'auto'
+    try {
+        await tab.initializeSession()
+        tab.recentInputs = 'exit\r'
+        await tab.reconnect()
+        assert.equal(tab.session.open, true)
+        await tab.session.destroy()
+        assert.equal(tab.closed, false)
+        assert.equal(tab.reconnectOffered, true)
+    } finally {
+        await tab.destroy()
+        await server.close()
+    }
+})
+
+test('only a standalone exit command signals an explicit exit', () => {
+    const tab = createTab(1)
+    for (const input of ['echo exit\r', 'noexit\r', 'cat /tmp/exit\r']) {
+        tab.recentInputs = input
+        assert.equal(tab.isSessionExplicitlyTerminated(), false, input)
+    }
+    for (const input of ['exit\r', 'ls\r  exit \r', 'hello\x04']) {
+        tab.recentInputs = input
+        assert.equal(tab.isSessionExplicitlyTerminated(), true, input)
+    }
+})
+
+test('a failed session constructor leaves the tab in the ended state', async () => {
+    const tab = createTab(1)
+    tab.profile.options = null
+    await tab.initializeSession()
+    assert.equal(tab.connectionState, 'ended')
+})
+
+test('the prompt panel releases the SSH profile after bootstrap', async () => {
+    const server = await startServer()
+    const tab = createTab(server.port)
+    try {
+        await tab.initializeSession()
+        assert.equal(tab.session.open, true)
+        assert.equal(tab.bootstrapProfile, null)
+        assert.equal(tab.bootstrapSSH, null)
+    } finally {
+        await tab.destroy()
+        await server.close()
+    }
+})

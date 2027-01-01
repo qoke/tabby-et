@@ -1,6 +1,7 @@
 import { Injector } from '@angular/core'
 import * as shellQuote from 'shell-quote'
 import { Observable, ReplaySubject } from 'rxjs'
+import { StringDecoder } from 'string_decoder'
 import { ConfigService, Logger, LogService, PartialProfile, ProfilesService } from 'tabby-core'
 import { SSHProfile, SSHSession } from 'tabby-ssh'
 
@@ -9,7 +10,7 @@ import { ET_TERM } from '../protocol/constants'
 import { generateBootstrapId, generateBootstrapPasskey } from '../protocol/crypto'
 import { redactCredentials } from '../redact'
 import { getCaptureLimit } from './captureLimit'
-import { resolveFlag, resolveText, resolveUser, resolveVerbosity } from './options'
+import { resolveFlag, resolvePort, resolveText, resolveUser, resolveVerbosity } from './options'
 
 const IDPASSKEY_RE = /IDPASSKEY:([A-Za-z0-9]{16})\/([A-Za-z0-9]{32})/
 /** One character short of a whole marker: what may be the start of one. */
@@ -175,12 +176,12 @@ export class ETBootstrap {
             this.logger.debug(`Bootstrap command: ${redactCredentials(command)}`)
 
             // A channel does not say so when the connection under it is lost.
-            this.lossOf(opened).catch(err => this.abortCapture?.(err))
+            const limit = getCaptureLimit(this.profile.options.bootstrapCaptureLimit)
             const output = await this.orCancelled(
-                this.execAndCapture(session, command, getCaptureLimit(this.profile.options.bootstrapCaptureLimit), stdin),
+                this.execAndCapture(session, command, limit, stdin, this.lossOf(opened)),
             )
             if (!output.credentials) {
-                throw new Error(this.explainMissingMarker(output))
+                throw new Error(this.explainMissingMarker(output, options?.credentials))
             }
             return output.credentials
         } finally {
@@ -229,12 +230,13 @@ export class ETBootstrap {
             if (!client?.openTCPForwardChannel) {
                 throw new Error(`The SSH jump host "${found.name}" cannot forward connections`)
             }
-            jumpChannel = await this.orCancelled(client.openTCPForwardChannel({
+            const opening = client.openTCPForwardChannel({
                 addressToConnectTo: route(profile).host,
                 portToConnectTo: route(profile).port ?? 22,
                 originatorAddress: '127.0.0.1',
                 originatorPort: 0,
-            }))
+            })
+            jumpChannel = await this.orCancelled(Promise.race([opening, this.lossOf(opened)]))
         }
 
         // The session is here to run one command. What else the profile has
@@ -419,9 +421,11 @@ export class ETBootstrap {
      * the cap does not hide it, and watching for it costs a few dozen bytes.
      */
     private execAndCapture (
-        session: SSHSession, command: string, captureLimit: number, stdin: string,
+        session: SSHSession, command: string, captureLimit: number, stdin: string, lost?: Promise<never>,
     ): Promise<{ stdout: string, stderr: string, credentials: ETCredentials|null }> {
         return new Promise((resolve, reject) => {
+            const outDecoder = new StringDecoder('utf8')
+            const errDecoder = new StringDecoder('utf8')
             let stdout = ''
             let stderr = ''
             let stdoutBytes = 0
@@ -444,9 +448,12 @@ export class ETBootstrap {
                 if (err) {
                     reject(err)
                 } else {
-                    resolve({ stdout, stderr, credentials })
+                    resolve({ stdout: stdout + outDecoder.end(), stderr: stderr + errDecoder.end(), credentials })
                 }
             }
+            // A late disconnect belongs to the capture that opened the SSH
+            // connection, even if the jump host is already starting.
+            lost?.catch(finish)
             this.abortCapture = finish
 
             timer = setTimeout(
@@ -467,7 +474,7 @@ export class ETBootstrap {
                         const received = Buffer.from(data)
                         if (stdoutBytes < captureLimit) {
                             const chunk = received.subarray(0, captureLimit - stdoutBytes)
-                            stdout += chunk.toString('utf8')
+                            stdout += outDecoder.write(chunk)
                             stdoutBytes += chunk.length
                         }
                         // One character a byte: the key is ASCII, and nothing
@@ -483,9 +490,9 @@ export class ETBootstrap {
                         }
                     })
                     channel.extendedData$.subscribe(([, data]) => {
-                        if (stderrBytes < captureLimit) {
+                        if (!settled && stderrBytes < captureLimit) {
                             const chunk = Buffer.from(data).subarray(0, captureLimit - stderrBytes)
-                            stderr += chunk.toString('utf8')
+                            stderr += errDecoder.write(chunk)
                             stderrBytes += chunk.length
                         }
                     })
@@ -503,8 +510,8 @@ export class ETBootstrap {
         })
     }
 
-    private explainMissingMarker (output: { stdout: string, stderr: string }): string {
-        const combined = redactCredentials(`${output.stdout}\n${output.stderr}`).trim()
+    private explainMissingMarker (output: { stdout: string, stderr: string }, credentials?: ETCredentials): string {
+        const combined = redactCredentials(`${output.stdout}\n${output.stderr}`, credentials).trim()
         if (/command not found|No such file or directory|not recognized/i.test(combined)) {
             return 'etterminal was not found on the remote host. Install Eternal Terminal there, '
                 + 'or set a custom etterminal path in the profile\'s Advanced tab.'
@@ -570,7 +577,7 @@ export class ETBootstrap {
             name: `ET bootstrap for ${host}`,
             // A blank user means "ask every time", which is tabby-ssh's to do.
             // No user at all leaves it to the SSH defaults, as it always has.
-            options: { host, port, user },
+            options: { host, port: resolvePort(port, 22, role === 'jump' ? 'jump host SSH port' : 'SSH port'), user },
         }
         // Route through the profile service so global SSH defaults still apply.
         return this.profiles.getConfigProxyForProfile<SSHProfile>(synthetic)

@@ -145,7 +145,9 @@ export class ETClientConnection {
         if (this.handshakeInFlight) {
             throw new Error('Cannot connect twice: a handshake is already in flight')
         }
-        this.setState('connecting')
+        if (this.state !== 'connecting') {
+            throw new Error('Cannot connect twice: the session is already connected or reconnecting')
+        }
         this.handshakeInFlight = true
         let socket: Socket|null = null
         let byteReader: ByteReader|null = null
@@ -201,8 +203,6 @@ export class ETClientConnection {
             this.attach(socket, byteReader)
             socket = null
             byteReader = null
-            this.setState('connected')
-            this.runReadLoop()
         } catch (err) {
             // Nothing after openSocket() may leak the socket: a handshake read
             // timeout or a malformed frame must destroy it, or a server that
@@ -348,6 +348,7 @@ export class ETClientConnection {
     }
 
     private attach (socket: Socket, byteReader: ByteReader): void {
+        this.throwIfShutDown()
         this.byteReader?.dispose()
         this.socket = socket
         this.byteReader = byteReader
@@ -364,10 +365,19 @@ export class ETClientConnection {
                 this.drainedSubject.next()
             }
         })
+        // Hand off ownership before any callbacks. An observer can shut down
+        // or force a reconnect synchronously, and the first read can fail
+        // immediately if the handshake already brought a complete frame.
+        this.pendingHandshake = null
+        this.handshakeInFlight = false
+        this.setState('connected')
         // Whoever held back while there was no socket at all is waiting too.
         // If the replay has left this one congested, its 'drain' will follow.
-        if (!this.congested) {
+        if (this.socket === socket && !this.congested) {
             this.drainedSubject.next()
+        }
+        if (this.socket === socket) {
+            void this.runReadLoop()
         }
     }
 
@@ -478,12 +488,16 @@ export class ETClientConnection {
             }
             socket.once('drain', onDrain)
 
+            // etserver finishes sending its catch-up before it reads ours.
+            // Until then, traffic in either direction counts as progress.
             let taken = outboundOf(socket).taken
+            let received = socket.bytesRead
             let moved = Date.now()
             timer = setInterval(() => {
                 const now = outboundOf(socket).taken
-                if (now !== taken) {
+                if (now !== taken || socket.bytesRead !== received) {
                     taken = now
+                    received = socket.bytesRead
                     moved = Date.now()
                 } else if (Date.now() - moved >= HANDSHAKE_TIMEOUT) {
                     finish(new Error('Timed out sending the catch-up: the connection carries nothing'))
@@ -609,6 +623,12 @@ export class ETClientConnection {
             if (this.shuttingDown) {
                 return
             }
+            // An attached socket lost before its catch-up was confirmed
+            // consumes an attempt just like a failed handshake.
+            if (this.options.maxReconnectAttempts > 0 && this.reconnectAttempts >= this.options.maxReconnectAttempts) {
+                this.end(`Could not resume the session after ${this.reconnectAttempts} attempts`)
+                return
+            }
             await new Promise(resolve => setTimeout(resolve, RECONNECT_INTERVAL))
             // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
             if (this.shuttingDown) {
@@ -662,23 +682,11 @@ export class ETClientConnection {
                 if (status !== ETConnectStatus.RETURNING_CLIENT) {
                     release()
                     this.logger.warn(`Unexpected reconnect status ${status}; retrying`)
-                    if (this.options.maxReconnectAttempts > 0 && this.reconnectAttempts >= this.options.maxReconnectAttempts) {
-                        this.end(`Could not resume the session after ${this.reconnectAttempts} attempts`)
-                        return
-                    }
                     continue
                 }
 
                 await this.recover(socket, byteReader)
                 this.attach(socket, byteReader)
-                // No longer a handshake: it is the connection. Left in place,
-                // shutdown() would take it for an attempt to abandon, and
-                // destroy the socket that it is about to let finish writing.
-                this.pendingHandshake = null
-                socket = null
-                byteReader = null
-                this.setState('connected')
-                this.runReadLoop()
                 return
             } catch (err) {
                 release()
@@ -694,20 +702,16 @@ export class ETClientConnection {
                     this.end(`The session cannot be resumed: ${err.message}`)
                     return
                 }
-                if (this.options.maxReconnectAttempts > 0 && this.reconnectAttempts >= this.options.maxReconnectAttempts) {
-                    this.end(`Could not resume the session after ${this.reconnectAttempts} attempts`)
-                    return
-                }
             }
         }
     }
 
     /**
      * Symmetric catch-up exchange. Order matters and must be:
-     *   write SequenceHeader -> read SequenceHeader -> write CatchupBuffer -> read CatchupBuffer
-     * Both peers write before reading. That cannot deadlock here: what the
-     * server sends is taken off the socket as it arrives, whatever we are
-     * waiting for at the time.
+     *   write SequenceHeader -> read SequenceHeader -> exchange CatchupBuffers
+     * Queue our message first, then read while it drains. Otherwise ByteReader
+     * pauses at its high-water mark and the server blocks writing to us while
+     * we are waiting for it to read.
      * Every read carries HANDSHAKE_TIMEOUT (via readProto), so a server that
      * stalls mid-recovery rejects instead of wedging us in 'reconnecting'.
      */
@@ -719,14 +723,14 @@ export class ETClientConnection {
         )
 
         const catchup = this.writer.recover(remoteSequence)
-        await this.writeProtoToTheEnd(socket, catchup.message)
+        const [, message] = await Promise.all([
+            this.writeProtoToTheEnd(socket, catchup.message),
+            this.readProto(byteReader, MAX_CATCHUP_PROTO_LENGTH),
+        ])
         this.throwIfShutDown()
 
-        const recovered = decodeCatchupPackets(await this.readProto(byteReader, MAX_CATCHUP_PROTO_LENGTH))
-        this.throwIfShutDown()
-
+        const recovered = decodeCatchupPackets(message)
         this.reader.revive(byteReader, recovered)
-        this.writer.attach(socket)
 
         this.logger.info(`ET session resumed: replayed ${catchup.packets} out, ${recovered.length} in`)
     }

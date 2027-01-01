@@ -186,7 +186,8 @@ ul.nav-tabs(ngbNav, #nav='ngbNav')
         ng-template(ngbNavContent)
             color-scheme-selector([(model)]='profile.terminalColorScheme')
 
-    li(ngbNavItem)
+    //- Tabby's editor keeps deletions locally until save().
+    li(ngbNavItem, [destroyOnHide]='false')
         a(ngbNavLink, translate) Login scripts
         ng-template(ngbNavContent)
             login-scripts-settings([options]='profile.options', #loginScriptsSettings)

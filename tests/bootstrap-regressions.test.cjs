@@ -101,6 +101,17 @@ test('a blank server fifo adds no --serverfifo argument', () => {
     assert.equal(commandFor({ serverFifo: ' /run/et.fifo ' }), 'etterminal --verbose=0 --serverfifo=/run/et.fifo')
 })
 
+test('SSH ports use a numeric default when cleared and reject invalid overrides', async () => {
+    for (const [role, field] of [['destination', 'sshPort'], ['jump', 'jumpSshPort']]) {
+        const resolve = value => createBootstrap({ [field]: value }).resolveSSHProfile(role)
+        assert.equal((await resolve(null)).options.port, 22)
+        assert.equal((await resolve(' 2222 ')).options.port, 2222)
+        for (const value of [0, 65536, '22x', -1, 1.2]) {
+            await assert.rejects(resolve(value), /SSH port/)
+        }
+    }
+})
+
 test('the bootstrap is given the host that the probe reached', async () => {
     ssh.linked = []
     let profile = await createBootstrap({ host: '  example.com  ', user: ' tester ' }).resolveSSHProfile('destination')
@@ -582,6 +593,31 @@ testEachLifecycle('a destination that is about to answer still has its jump host
     assert.equal(armedTimers(), before, 'a timer was left behind')
 })
 
+test('losing a jump host while its forwarding channel opens ends the bootstrap', async () => {
+    const world = createTabbyLikeSSH()
+    world.profiles = bastionProfiles
+    const bootstrap = world.create(throughBastion)
+    bootstrap.sshSessionCreated$.subscribe(session => {
+        const start = session.start.bind(session)
+        session.start = async () => {
+            await start()
+            session.ssh.openTCPForwardChannel = () => {
+                session.drop()
+                return new Promise(() => {})
+            }
+        }
+    })
+    let error = null
+    bootstrap.run().catch(err => { error = err })
+    try {
+        await waitFor(() => error, 'the broken SSH channel to stop the bootstrap', 1000)
+        assert.match(error.message, /connection to bastion was lost/)
+        assert.equal(world.sessions.length, 1)
+    } finally {
+        bootstrap.cancel()
+    }
+})
+
 testEachLifecycle('a jump host that is lost while the destination waits on the user ends the bootstrap', async lifecycle => {
     const world = createTabbyLikeSSH(lifecycle)
     world.profiles = bastionProfiles
@@ -795,6 +831,21 @@ function capture (limit) {
     return { channel, result: bootstrap.execAndCapture(session, 'test', limit, 'test-input\n'), ready: settle(5) }
 }
 
+test('bootstrap diagnostics decode UTF-8 across stdout and stderr chunk boundaries', async () => {
+    const { channel, result, ready } = capture(1024)
+    await ready
+    for (const byte of Buffer.from('café')) {
+        channel.data$.next(Buffer.of(byte))
+    }
+    for (const byte of Buffer.from('失敗')) {
+        channel.extendedData$.next([1, Buffer.of(byte)])
+    }
+    channel.eof$.next()
+    const output = await result
+    assert.equal(output.stdout, 'café')
+    assert.equal(output.stderr, '失敗')
+})
+
 test('the session key is found however much was printed before it', async () => {
     const marker = 'IDPASSKEY:RegressionTestId/RegressionTestPasskey00000000000'
     for (const pieces of [
@@ -896,6 +947,47 @@ test("the jump host's etterminal is told of its own fifo, and not of the destina
         argv({ serverFifo: '/run/dest.fifo', jumpServerFifo: ' /run/jump.fifo ' }, jump),
         'etterminal --verbose=0 --serverfifo=/run/jump.fifo --jump --dsthost=dest.internal --dstport=2022',
     )
+})
+
+test('late SSH teardown of the destination cannot abort the jump bootstrap', async () => {
+    const world = createTabbyLikeSSH()
+    const bootstrap = world.create({ jumpHost: 'jump.internal' })
+    let closeDestination
+    bootstrap.sshSessionCreated$.subscribe(session => {
+        if (session.profile.options.host === 'example.com') {
+            const destroy = session.destroy.bind(session)
+            session.destroy = () => new Promise(resolve => {
+                closeDestination = () => resolve(destroy())
+            })
+        }
+    })
+    const credentials = await bootstrap.run()
+    world.openExecChannel = () => {
+        const channel = silentChannel()
+        channel.write = async () => {
+            await closeDestination()
+            channel.data$.next(Buffer.from(`IDPASSKEY:${credentials.id}/${credentials.passkey}`))
+        }
+        return channel
+    }
+    const result = await bootstrap.run({ credentials, jumpTo: { host: 'dest.internal', port: 2022 } })
+    assert.deepEqual(result, credentials)
+})
+
+test('a failed jump bootstrap hides individual credentials in the remote output', async () => {
+    const world = createTabbyLikeSSH()
+    const credentials = { id: 'RegressionTestId', passkey: 'RegressionTestPasskey00000000000' }
+    const bootstrap = world.create({ jumpHost: 'jump.internal' })
+    world.openExecChannel = () => {
+        const channel = silentChannel()
+        channel.write = async () => {
+            channel.extendedData$.next([1, Buffer.from(`denied ${credentials.id} with ${credentials.passkey}`)])
+            channel.eof$.next()
+        }
+        return channel
+    }
+    await assert.rejects(bootstrap.run({ credentials, jumpTo: { host: 'dest.internal', port: 2022 } }),
+        /denied \[redacted\] with \[redacted\]/)
 })
 
 test('jump credentials travel over channel stdin, never remote argv', async () => {
