@@ -11,11 +11,10 @@
 // built (`yarn run build:typings`).
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const tabby = process.env.TABBY_DIR ?? process.argv[2]
@@ -31,7 +30,7 @@ for (const plugin of ['tabby-core', 'tabby-settings', 'tabby-ssh', 'tabby-termin
 }
 
 // As the build compiles them, and as strictly as Tabby checks its own plugins.
-const build = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile).config.compilerOptions
+const build = JSON.parse(readFileSync(path.join(root, 'tsconfig.json'), 'utf8')).compilerOptions
 const scratch = mkdtempSync(path.join(tmpdir(), 'tabby-et-typecheck-'))
 let status = 1
 try {

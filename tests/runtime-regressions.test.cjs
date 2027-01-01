@@ -3,7 +3,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const net = require('node:net')
 const path = require('node:path')
-const ts = require('typescript')
+const ts = require('typescript/sync')
+const compiler = new ts.API()
+process.once('exit', () => compiler.close())
 
 // Load the source with only Tabby's runtime imports stubbed. The tunnel and
 // protocol codecs, including their real net.Socket behavior, stay under test.
@@ -14,7 +16,7 @@ function load (file) {
     if (cache.has(file)) return cache.get(file).exports
     const mod = { exports: {} }
     cache.set(file, mod)
-    const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    const js = compiler.transpileModule(fs.readFileSync(file, 'utf8'), {
         compilerOptions: {
             module: ts.ModuleKind.CommonJS,
             target: ts.ScriptTarget.ES2020,

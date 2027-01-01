@@ -88,3 +88,20 @@ test('what could always be typed to connect still can', () => {
         assert.ok(target.port >= 1 && target.port <= 65535)
     }
 })
+
+test('quick connect ignores the query and fragment after a URL authority', () => {
+    for (const suffix of ['?next=bob@other.org', '#section']) {
+        assert.deepEqual(parseQuickConnectQuery('et://alice@example.org:2223' + suffix),
+            { host: 'example.org', user: 'alice', port: 2223 })
+    }
+})
+
+test('a --host value goes through the same address parser as a destination', () => {
+    assert.deepEqual(parseQuickConnectQuery('et alice@example.org:2223 --host [::1]'),
+        { host: '::1', user: 'alice', port: 2223 })
+    const quick = provider.quickConnect('et --host=alice:secret@[::1]:2223')
+    assert.equal(quick.name, 'alice@[::1]:2223')
+    assert.deepEqual(quick.options, { host: '::1', user: 'alice', port: 2223 })
+    assert.deepEqual(parseQuickConnectQuery('et --host [::1] -p 2224 -u bob'),
+        { host: '::1', user: 'bob', port: 2224 })
+})

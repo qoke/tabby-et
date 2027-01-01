@@ -92,7 +92,7 @@ is either inside its bundle or provided by Tabby.
 
 ## Build and try it locally
 
-Use a Tabby built from its `master` branch (see [the setup guide](docs/tabby-support.md)), then:
+Use Node.js 22.18 or newer and a Tabby built from its `master` branch (see [the setup guide](docs/tabby-support.md)), then:
 
 ```sh
 git clone https://github.com/qoke/tabby-et.git

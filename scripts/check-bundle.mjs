@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import ts from 'typescript'
+import * as ts from 'typescript/ast'
+import { API } from 'typescript/sync'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const bundle = readFileSync(path.join(root, 'dist/index.js'), 'utf8')
@@ -28,9 +29,14 @@ const visit = node => {
         || ts.isFunctionLike(node) && node.modifiers?.some(x => x.kind === ts.SyntaxKind.AsyncKeyword)) {
         waits++
     }
-    ts.forEachChild(node, visit)
+    node.forEachChild(visit)
 }
-visit(ts.createSourceFile('index.js', bundle, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS))
+const compiler = new API()
+try {
+    visit(compiler.createSourceFile('index.js', bundle).sourceFile)
+} finally {
+    compiler.close()
+}
 if (waits) {
     throw new Error(`The bundle uses async or await as they are in ${waits} places, where zone.js cannot follow`)
 }

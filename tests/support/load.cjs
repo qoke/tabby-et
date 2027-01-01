@@ -6,7 +6,9 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
-const ts = require('typescript')
+const ts = require('typescript/sync')
+const compiler = new ts.API()
+process.once('exit', () => compiler.close())
 
 const root = path.resolve(__dirname, '..', '..')
 
@@ -15,15 +17,7 @@ const root = path.resolve(__dirname, '..', '..')
  * decides how they wait: down to ES2016, `await` is carried out with promises
  * that zone.js can follow, and from ES2017 on with ones that it cannot.
  */
-function compileTarget () {
-    try {
-        const { config } = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile)
-        const target = ts.convertCompilerOptionsFromJson(config.compilerOptions, root).options.target
-        return target ?? ts.ScriptTarget.ES2019
-    } catch {
-        return ts.ScriptTarget.ES2019
-    }
-}
+const compileTarget = compiler.parseConfigFile(path.join(root, 'tsconfig.json')).options.target
 
 /** Enough of rxjs for the plugin: multicast, replay, and completion. */
 class Subject {
@@ -380,10 +374,10 @@ function createLoader (stubs = {}) {
         }
         const mod = { exports: {} }
         cache.set(file, mod)
-        const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+        const js = compiler.transpileModule(fs.readFileSync(file, 'utf8'), {
             compilerOptions: {
                 module: ts.ModuleKind.CommonJS,
-                target: compileTarget(),
+                target: compileTarget,
                 esModuleInterop: true,
                 experimentalDecorators: true,
             },

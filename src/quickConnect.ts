@@ -72,18 +72,29 @@ function stripPassword (user: string): string {
  * only the username is kept.
  */
 export function parseQuickConnectQuery (query: string): ETQuickConnectTarget {
-    let raw = query.trim()
-    let said: { port?: string, user?: string, host?: string } = {}
-    if (/^et:\/\//i.test(raw)) {
-        // An address: what follows the host, from the first '/', is not ours.
-        raw = raw.replace(/^et:\/\//i, '').replace(/\/.*$/, '')
-    } else if (/^et\s/i.test(raw)) {
-        const line = readCommandLine(raw.split(/\s+/).slice(1))
-        raw = line.destination
-        said = line
+    const raw = query.trim()
+    if (!/^et\s/i.test(raw)) {
+        return parseAddress(raw)
     }
-    let user: string|undefined = undefined
-    let port = DEFAULT_ET_PORT
+
+    const line = readCommandLine(raw.split(/\s+/).slice(1))
+    const destination = parseAddress(line.destination)
+    const target = line.host ? parseAddress(line.host, destination) : destination
+    if (line.port !== undefined) {
+        target.port = parsePortOrDefault(line.port)
+    }
+    if (line.user) {
+        target.user = stripPassword(line.user)
+    }
+    return target
+}
+
+function parseAddress (raw: string, defaults?: ETQuickConnectTarget): ETQuickConnectTarget {
+    if (/^et:\/\//i.test(raw)) {
+        raw = raw.slice(5).split(/[/?#]/, 1)[0]
+    }
+    let user = defaults?.user
+    let port = defaults?.port ?? DEFAULT_ET_PORT
 
     if (raw.includes('@')) {
         const parts = raw.split(/@/g)
@@ -97,7 +108,9 @@ export function parseQuickConnectQuery (query: string): ETQuickConnectTarget {
         // only behind a ':'.
         const after = raw.split(']')
         const rest = after.length > 1 ? after[1] : ''
-        port = parsePortOrDefault(rest.startsWith(':') ? rest.substring(1) : '')
+        if (rest.startsWith(':')) {
+            port = parsePortOrDefault(rest.substring(1))
+        }
         raw = after[0].substring(1)
     } else if ((raw.match(/:/g) ?? []).length === 1) {
         // Exactly one ':' means host:port. Bare IPv6 hosts (::1) contain
@@ -106,11 +119,5 @@ export function parseQuickConnectQuery (query: string): ETQuickConnectTarget {
         raw = raw.split(':')[0]
     }
 
-    if (said.port !== undefined) {
-        port = parsePortOrDefault(said.port)
-    }
-    if (said.user) {
-        user = stripPassword(said.user)
-    }
-    return { host: said.host || raw, user, port }
+    return { host: raw, user, port }
 }
